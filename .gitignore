@@ -37,3 +37,6 @@ artifacts
 
 # Agent working notes
 AGENTS.md
+
+# Built site archive for drag-and-drop deploys
+mess-tracker-site.zip
