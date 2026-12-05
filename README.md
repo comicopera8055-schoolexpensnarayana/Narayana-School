@@ -60,14 +60,16 @@ file. Nothing is sent to Cloudflare or anywhere else.
 ## Publish the repository
 
 The workspace where this was built has no GitHub credentials, so the initial
-push happens from your machine. Download the source, then:
+push happens from your machine. The remote is already set; download the source,
+open a terminal in the folder, then:
 
 ```sh
-git remote add origin https://github.com/<your-username>/hostel-mess-tracker.git
 git push -u origin main
 ```
 
-Both commits are already in the repo, so nothing needs committing first.
+All commits are already in the repo, so nothing needs committing first. If Git
+asks for a password, use a **personal access token** with `repo` scope as the
+password — GitHub no longer accepts account passwords over HTTPS.
 
 ## Automatic deploys (GitHub Actions)
 

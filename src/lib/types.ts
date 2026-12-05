@@ -72,7 +72,7 @@ export interface MonthStats {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  clientName: "Narayana School & Colleges (Hostel)",
+  clientName: "Hostel Mess",
   defaultStudents: 135,
   rates: { breakfast: 30, lunch: 55, hitea: 20, dinner: 55 },
   gstPercent: 0,
