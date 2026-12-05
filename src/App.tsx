@@ -47,6 +47,7 @@ import Meals from "./components/Meals";
 import Expenses from "./components/Expenses";
 import Billing from "./components/Billing";
 import { BillSheet, PnlSheet } from "./components/print";
+import { InstallBanner, UpdateBanner } from "./components/Install";
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -63,7 +64,12 @@ const TODAY_KEY = toDateKey(todayDate.getFullYear(), todayDate.getMonth(), today
 export default function App() {
   const [initial] = useState(() => loadData());
   const [data, setData] = useState<AppData>(initial.data);
-  const [page, setPage] = useState<Page>("overview");
+  // A manifest shortcut opens /?page=meals; only known pages are accepted so a
+  // hand-edited URL cannot put the app into an unknown state.
+  const [page, setPage] = useState<Page>(() => {
+    const requested = new URLSearchParams(window.location.search).get("page");
+    return NAV.some((item) => item.page === requested) ? (requested as Page) : "overview";
+  });
   const [year, setYear] = useState(todayDate.getFullYear());
   const [month, setMonth] = useState(todayDate.getMonth());
   const [selectedDate, setSelectedDate] = useState(TODAY_KEY);
@@ -413,6 +419,9 @@ export default function App() {
           </div>
         ) : null}
       </header>
+
+      <InstallBanner />
+      <UpdateBanner />
 
       <div className="flex flex-1">
         {/* ---------- desktop rail ---------- */}

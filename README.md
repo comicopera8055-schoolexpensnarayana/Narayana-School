@@ -59,6 +59,26 @@ bun run deploy     # build, then wrangler deploy
 Both paths need `BUN_VERSION` = `1.4.5` only if you want to pin Bun; the
 default Cloudflare image already ships a compatible version.
 
+## Install as an app (PWA)
+
+The site is an installable Progressive Web App with offline support.
+
+| Platform | How to install |
+| --- | --- |
+| Android / Chrome | Tap **Install** in the in-app banner, or the ⋮ menu → *Install app* |
+| iPhone / iPad (Safari) | Share → **Add to Home Screen** |
+| Desktop Chrome / Edge | Install icon in the address bar, or the banner |
+
+Files involved:
+
+- `public/manifest.webmanifest` — name, icons, standalone display, shortcuts
+- `public/sw.js` — precaches the app shell, serves it offline, network-first for navigations
+- `scripts/generate-icons.mjs` — regenerates the icon set from one vector master
+  (`node scripts/generate-icons.mjs`, needs `sharp`); output is committed
+
+After a deploy, an open copy of the app shows **A new version is ready → Refresh**.
+Bump `CACHE_VERSION` in `public/sw.js` when changing the caching strategy.
+
 ## How data is stored
 
 Everything is saved in `localStorage` under `mess_tracker_v2` on the device that

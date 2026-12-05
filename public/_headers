@@ -1,15 +1,30 @@
-# Cloudflare Pages headers. Browsers honour these on the deployed site.
+# Cloudflare Worker response headers.
 
-# Vite fingerprints filenames, so these can be cached forever.
+# Fingerprinted bundles and icons never change, so cache them for a year.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+/icons/*
+  Cache-Control: public, max-age=604800
+
+# The service worker must be revalidated, or a new deploy can stay invisible
+# for up to a day. `Service-Worker-Allowed` permits it to control the whole app.
+/sw.js
+  Cache-Control: no-cache, must-revalidate
+  Service-Worker-Allowed: /
+  Content-Type: text/javascript; charset=utf-8
+
+/manifest.webmanifest
+  Cache-Control: public, max-age=3600
+  Content-Type: application/manifest+json
 
 # Always revalidate the document so a new deploy is picked up immediately.
 /index.html
   Cache-Control: public, max-age=0, must-revalidate
 
 /*
+  Cache-Control: public, max-age=0, must-revalidate
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
-  Permissions-Policy: geolocation=(), microphone=(), camera=()
+  Permissions-Policy: geolocation=(), microphone=(), camera=(), payment=()
