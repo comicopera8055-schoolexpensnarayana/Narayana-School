@@ -7,7 +7,7 @@
  *
  * Bump CACHE_VERSION on release: it names the cache and triggers cleanup.
  */
-const CACHE_VERSION = "v2";
+const CACHE_VERSION = "v3";
 const CACHE_NAME = `mess-tracker-${CACHE_VERSION}`;
 
 // Everything needed for a cold, offline start. Fonts and hashed bundles are
@@ -91,8 +91,15 @@ self.addEventListener("fetch", (event) => {
           const response = await fetch(request);
           if (response.ok) cache.put("/index.html", response.clone());
           return response;
-        } catch {
-          const shell = await matchPage(cache, url.pathname);
+        } catch (error) {
+          console.log("[sw] navigation offline:", url.pathname, String(error));
+          let shell = null;
+          try {
+            shell = await matchPage(cache, url.pathname);
+          } catch (matchError) {
+            console.log("[sw] cache match threw:", String(matchError));
+          }
+          console.log("[sw] shell found:", Boolean(shell), shell ? shell.status : "none");
           return shell || new Response("Offline and not cached", { status: 503, headers: { "Content-Type": "text/plain" } });
         }
       })(),
