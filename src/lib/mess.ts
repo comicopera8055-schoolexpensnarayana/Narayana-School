@@ -325,3 +325,10 @@ export function sampleData(year: number, monthIndex: number): AppData {
   ];
   return { settings: structuredClone(DEFAULT_SETTINGS), logs, expenses };
 }
+
+/** Short unique id for expense rows, queued sync ops and this install. */
+export function randomId(prefix = "id"): string {
+  const random = globalThis.crypto?.randomUUID?.();
+  if (random) return `${prefix}_${random.replace(/-/g, "").slice(0, 16)}`;
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}

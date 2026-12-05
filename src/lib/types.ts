@@ -13,6 +13,8 @@ export interface DayLog {
   status: DayStatus;
   meals: Record<MealKey, number>;
   note: string;
+  /** When this day was last touched, used to settle edits made offline. */
+  updatedAt?: number;
 }
 
 export interface Rates extends Record<MealKey, number> {}

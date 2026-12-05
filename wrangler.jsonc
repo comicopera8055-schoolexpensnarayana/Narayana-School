@@ -1,15 +1,22 @@
 {
   // Cloudflare Workers project config.
-  // This app is a static single-page site: there is no server code, only the
-  // built files in dist/. `not_found_handling` makes deep links (e.g. a
-  // refresh on any path) fall back to index.html instead of 404ing.
+  //
+  // The built single-page app is served from ./dist. Only the sync API runs as
+  // Worker code: `run_worker_first` makes /api/sync* reach worker/index.ts,
+  // while every other path is served straight from the static assets.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "soft-pine-143c",
+  "main": "worker/index.ts",
   "compatibility_date": "2025-11-01",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/sync", "/api/sync/*"]
   },
+  "durable_objects": {
+    "bindings": [{ "name": "HALL", "class_name": "Hall" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hall"] }],
   "observability": {
     "enabled": true
   }

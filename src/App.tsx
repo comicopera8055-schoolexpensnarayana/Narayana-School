@@ -24,8 +24,11 @@ import {
   shortMonthLabel,
   toCSV,
   toDateKey,
+  randomId,
 } from "./lib/mess";
 import { emptyData, loadData, parseImport, saveData } from "./lib/storage";
+import { SyncEngine, type SyncStatus } from "./lib/sync";
+import type { SyncOp } from "./lib/sync-protocol";
 import { Modal, Segmented, Toast, type ToastMessage } from "./components/ui";
 import {
   IconBilling,
@@ -48,6 +51,7 @@ import Expenses from "./components/Expenses";
 import Billing from "./components/Billing";
 import { BillSheet, PnlSheet } from "./components/print";
 import { InstallBanner, UpdateBanner } from "./components/Install";
+import SyncBanner from "./components/SyncBanner";
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -64,6 +68,11 @@ const TODAY_KEY = toDateKey(todayDate.getFullYear(), todayDate.getMonth(), today
 export default function App() {
   const [initial] = useState(() => loadData());
   const [data, setData] = useState<AppData>(initial.data);
+  // The register is shared through the worker. localState is kept in a ref so
+  // two edits in the same tick build on each other instead of racing.
+  const dataRef = useRef<AppData>(initial.data);
+  const [syncEngine] = useState(() => new SyncEngine());
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({ state: "connecting", pending: 0, lastSync: null });
   // A manifest shortcut opens /?page=meals; only known pages are accepted so a
   // hand-edited URL cannot put the app into an unknown state.
   const [page, setPage] = useState<Page>(() => {
@@ -93,12 +102,53 @@ export default function App() {
   const monthKeyPrefix = `${year}-${String(month + 1).padStart(2, "0")}-`;
 
   /* ---------------- persistence ---------------- */
-  const commit = useCallback((next: AppData) => {
+  const applyLocal = useCallback((next: AppData) => {
+    dataRef.current = next;
     setData(next);
-    const ok = saveData(next);
-    setSaveFailed(!ok);
-    return ok;
+    setSaveFailed(!saveData(next));
   }, []);
+
+  /**
+   * One edit, one op. Building the op from the current register (not a stale
+   * closure) is what keeps two quick taps from overwriting each other.
+   */
+  const commit = useCallback(
+    (update: (current: AppData) => { data: AppData; op: SyncOp | SyncOp[] }) => {
+      const { data: next, op } = update(dataRef.current);
+      applyLocal(next);
+      const ops = Array.isArray(op) ? op : [op];
+      for (const item of ops) syncEngine.enqueue(item);
+    },
+    [applyLocal, syncEngine],
+  );
+
+  /* ---------------- live sync ---------------- */
+  useEffect(() => {
+    // Tests render this screen without a server; starting a socket there only
+    // leaves retry timers behind. The merge logic itself is unit-tested.
+    const inTest = Boolean(
+      (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VITEST,
+    );
+    if (inTest) {
+      setSyncStatus({ state: "live", pending: 0, lastSync: null });
+      return;
+    }
+    syncEngine.start({
+      getLocal: () => dataRef.current,
+      onRemote: (apply, remote) => {
+        const next = apply(dataRef.current);
+        applyLocal(next);
+        // Only the device that finds an empty shared register opens the
+        // welcome dialog; a second phone should just show the data.
+        if (remote && Object.keys(remote.logs).length === 0 && remote.expenses.length === 0) {
+          const localHasData = Object.keys(next.logs).length > 0 || next.expenses.length > 0;
+          if (!localHasData) setFirstRunOpen(true);
+        }
+      },
+      onStatus: setSyncStatus,
+    });
+    return () => syncEngine.stop();
+  }, [applyLocal, syncEngine]);
 
   const notify = useCallback((text: string, options?: Omit<ToastMessage, "id" | "text">) => {
     setToast({ id: Date.now(), text, ...options });
@@ -117,80 +167,106 @@ export default function App() {
   /* ---------------- day editing ---------------- */
   const setDay = useCallback(
     (dateKey: string, log: DayLog | null) => {
-      const previous = data.logs[dateKey];
-      const logs = { ...data.logs };
-      if (log) logs[dateKey] = log;
-      else delete logs[dateKey];
-      commit({ ...data, logs });
+      const previous = dataRef.current.logs[dateKey] ?? null;
+      const stamped = log ? { ...log, updatedAt: Date.now() } : null;
+      commit((current) => {
+        const logs = { ...current.logs };
+        if (stamped) logs[dateKey] = stamped;
+        else delete logs[dateKey];
+        return { data: { ...current, logs }, op: { t: "day", date: dateKey, log: stamped } };
+      });
       notify(log ? (log.status === "vacation" ? "Day marked as vacation" : "Day updated") : "Day cleared", {
         action: {
           label: "Undo",
           run: () => {
-            const restored = { ...data.logs };
-            if (previous) restored[dateKey] = previous;
-            else delete restored[dateKey];
-            commit({ ...data, logs: restored });
+            const restored = previous ? { ...previous, updatedAt: Date.now() } : null;
+            commit((current) => {
+              const logs = { ...current.logs };
+              if (restored) logs[dateKey] = restored;
+              else delete logs[dateKey];
+              return { data: { ...current, logs }, op: { t: "day", date: dateKey, log: restored } };
+            });
           },
         },
       });
     },
-    [commit, data, notify],
+    [commit, notify],
   );
 
   const setMeal = useCallback(
     (dateKey: string, meal: MealKey, count: number) => {
       const clamped = Math.max(0, Math.round(Number(count) || 0));
-      const current = data.logs[dateKey];
-      const meals = { ...(current?.meals ?? { breakfast: 0, lunch: 0, hitea: 0, dinner: 0 }), [meal]: clamped };
-      const hasAny = MEALS.some((m) => (meals[m.key] || 0) > 0);
-      const next: DayLog = {
-        status: hasAny ? "active" : current?.status === "vacation" ? "vacation" : "active",
-        meals,
-        note: current?.note ?? "",
-      };
-      commit({ ...data, logs: { ...data.logs, [dateKey]: next } });
+      commit((current) => {
+        const existing = current.logs[dateKey];
+        const meals = { ...(existing?.meals ?? { breakfast: 0, lunch: 0, hitea: 0, dinner: 0 }), [meal]: clamped };
+        const hasAny = MEALS.some((m) => (meals[m.key] || 0) > 0);
+        const next: DayLog = {
+          status: hasAny ? "active" : existing?.status === "vacation" ? "vacation" : "active",
+          meals,
+          note: existing?.note ?? "",
+          updatedAt: Date.now(),
+        };
+        return {
+          data: { ...current, logs: { ...current.logs, [dateKey]: next } },
+          op: { t: "day", date: dateKey, log: next },
+        };
+      });
     },
-    [commit, data],
+    [commit],
   );
 
   const setNote = useCallback(
     (dateKey: string, note: string) => {
-      const current = data.logs[dateKey];
-      const next: DayLog = current
-        ? { ...current, note }
-        : { status: "active", meals: { breakfast: 0, lunch: 0, hitea: 0, dinner: 0 }, note };
-      commit({ ...data, logs: { ...data.logs, [dateKey]: next } });
+      commit((current) => {
+        const existing = current.logs[dateKey];
+        const next: DayLog = existing
+          ? { ...existing, note, updatedAt: Date.now() }
+          : { status: "active", meals: { breakfast: 0, lunch: 0, hitea: 0, dinner: 0 }, note, updatedAt: Date.now() };
+        return {
+          data: { ...current, logs: { ...current.logs, [dateKey]: next } },
+          op: { t: "day", date: dateKey, log: next },
+        };
+      });
     },
-    [commit, data],
+    [commit],
   );
 
   const addExpense = useCallback(
     (expense: Omit<Expense, "id">) => {
-      const entry: Expense = { ...expense, id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` };
-      const next = { ...data, expenses: [...data.expenses, entry] };
-      commit(next);
+      const entry: Expense = { ...expense, id: randomId("exp") };
+      commit((current) => ({
+        data: { ...current, expenses: [...current.expenses, entry] },
+        op: { t: "expense-add", expense: entry },
+      }));
       const date = parseDateKey(expense.date);
       setYear(date.getFullYear());
       setMonth(date.getMonth());
       setSelectedDate(expense.date);
       notify(`${formatINR(expense.amount)} booked · ${expense.item}`);
     },
-    [commit, data, notify],
+    [commit, notify],
   );
 
   const deleteExpense = useCallback(
     (id: string) => {
-      const removed = data.expenses.find((expense) => expense.id === id);
+      const removed = dataRef.current.expenses.find((expense) => expense.id === id);
       if (!removed) return;
-      commit({ ...data, expenses: data.expenses.filter((expense) => expense.id !== id) });
+      commit((current) => ({
+        data: { ...current, expenses: current.expenses.filter((expense) => expense.id !== id) },
+        op: { t: "expense-del", id },
+      }));
       notify("Expense deleted", {
         action: {
           label: "Undo",
-          run: () => commit({ ...data, expenses: [...data.expenses] }),
+          run: () =>
+            commit((current) => ({
+              data: { ...current, expenses: [...current.expenses, removed] },
+              op: { t: "expense-add", expense: removed },
+            })),
         },
       });
     },
-    [commit, data, notify],
+    [commit, notify],
   );
 
   /* ---------------- navigation ---------------- */
@@ -292,9 +368,25 @@ export default function App() {
     }
   }
 
+  /** Whole-register changes are one op, so other devices switch in one step. */
+  const replaceRegister = useCallback(
+    (next: AppData, options: { keepSettings?: boolean } = {}) => {
+      const payload = {
+        settings: options.keepSettings ? dataRef.current.settings : next.settings,
+        logs: next.logs,
+        expenses: next.expenses,
+      };
+      commit((current) => ({
+        data: { ...current, ...payload },
+        op: { t: "replace", data: payload },
+      }));
+    },
+    [commit],
+  );
+
   function applyImport() {
     if (!pendingImport) return;
-    commit(pendingImport.data);
+    replaceRegister(pendingImport.data);
     setImportOpen(false);
     setPendingImport(null);
     notify(pendingImport.partial ? "Imported — some rows were skipped" : "Backup restored");
@@ -302,7 +394,7 @@ export default function App() {
 
   function loadSample() {
     const sample = sampleData(todayDate.getFullYear(), todayDate.getMonth());
-    commit({ ...sample, settings: data.settings });
+    replaceRegister(sample, { keepSettings: true });
     setYear(todayDate.getFullYear());
     setMonth(todayDate.getMonth());
     setSettingsOpen(false);
@@ -310,22 +402,24 @@ export default function App() {
   }
 
   function resetAll() {
-    commit(emptyData());
+    replaceRegister(emptyData());
     setConfirmResetOpen(false);
     setSettingsOpen(false);
     setYear(todayDate.getFullYear());
     setMonth(todayDate.getMonth());
     setSelectedDate(TODAY_KEY);
-    notify("All data cleared");
+    notify("All data cleared on every device");
   }
 
   /* ---------------- first run ---------------- */
-  const firstRun = initial.isNew && Object.keys(data.logs).length === 0 && data.expenses.length === 0;
-  const [firstRunOpen, setFirstRunOpen] = useState(firstRun);
+  // Only a device that finds the shared register empty asks how to start; a
+  // phone joining an existing register goes straight to the calendar.
+  const firstRun = Object.keys(data.logs).length === 0 && data.expenses.length === 0;
+  const [firstRunOpen, setFirstRunOpen] = useState(() => firstRun && initial.isNew);
 
   function startWithSample() {
     const sample = sampleData(todayDate.getFullYear(), todayDate.getMonth());
-    commit(sample);
+    replaceRegister(sample);
     setFirstRunOpen(false);
     notify("Sample month loaded — edit or clear it any time");
   }
@@ -420,6 +514,7 @@ export default function App() {
         ) : null}
       </header>
 
+      <SyncBanner status={syncStatus} />
       <InstallBanner />
       <UpdateBanner />
 
@@ -726,16 +821,25 @@ export default function App() {
           const start = parseDateKey(from);
           const end = parseDateKey(to);
           if (end < start) return "End date must be on or after the start date.";
-          const logs = { ...data.logs };
+          const days: string[] = [];
           const cursor = new Date(start);
-          let count = 0;
           while (cursor <= end) {
-            const key = toDateKey(cursor.getFullYear(), cursor.getMonth(), cursor.getDate());
-            logs[key] = { status: "vacation", meals: { breakfast: 0, lunch: 0, hitea: 0, dinner: 0 }, note: reason };
+            days.push(toDateKey(cursor.getFullYear(), cursor.getMonth(), cursor.getDate()));
             cursor.setDate(cursor.getDate() + 1);
-            count += 1;
           }
-          commit({ ...data, logs });
+          const stamp = Date.now();
+          const log: DayLog = { status: "vacation", meals: { breakfast: 0, lunch: 0, hitea: 0, dinner: 0 }, note: reason, updatedAt: stamp };
+          // One op per day: a range marked on one phone merges with another
+          // phone editing a single day at the same time.
+          commit((current) => {
+            const logs = { ...current.logs };
+            for (const key of days) logs[key] = { ...log, updatedAt: stamp };
+            return {
+              data: { ...current, logs },
+              op: days.map((key) => ({ t: "day" as const, date: key, log: { ...log, updatedAt: stamp } })),
+            };
+          });
+          const count = days.length;
           setVacationOpen(false);
           notify(`${count} day${count === 1 ? "" : "s"} marked as vacation`);
           return null;
@@ -749,7 +853,11 @@ export default function App() {
         recovered={recovered}
         onClose={() => setSettingsOpen(false)}
         onSave={(settings) => {
-          commit({ ...data, settings: { ...settings, rates: { ...settings.rates } } });
+          const next = { ...settings, rates: { ...settings.rates } };
+          commit((current) => ({
+            data: { ...current, settings: next },
+            op: { t: "settings", settings: next },
+          }));
           setSettingsOpen(false);
           notify("Settings saved");
         }}
