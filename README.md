@@ -68,3 +68,27 @@ git push -u origin main
 ```
 
 Both commits are already in the repo, so nothing needs committing first.
+
+## Automatic deploys (GitHub Actions)
+
+`.github/workflows/deploy.yml` builds and deploys on **every push**. Pushing to
+`main` updates the production site; any other branch gets its own preview URL,
+so you can test before merging.
+
+One-time setup:
+
+1. **Create the token** — Cloudflare dashboard → My Profile → API Tokens →
+   Create Token → Custom token, with permission **Account → Cloudflare Pages →
+   Edit**. Copy it once.
+2. **Add repo secrets** — GitHub repo → Settings → Secrets and variables →
+   Actions → *Secrets*:
+   - `CLOUDFLARE_API_TOKEN`
+   - `CLOUDFLARE_ACCOUNT_ID` (found in the Cloudflare dashboard URL, or on the
+     Workers & Pages overview)
+3. **Optional project name** — add a *Variable* called
+   `CLOUDFLARE_PROJECT_NAME` if you don't want the default
+   `hostel-mess-tracker`.
+4. **Push** — the first run creates the Pages project and deploys it.
+
+The token is a credential: add it only in GitHub's secret settings, never in a
+file in this repo.

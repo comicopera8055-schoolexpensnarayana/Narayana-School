@@ -1,0 +1,58 @@
+name: Deploy to Cloudflare Pages
+
+# Every push deploys. `main` becomes the production site; any other branch
+# becomes a preview deployment at its own URL, so you can test before merging.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+# Never run two deploys for the same branch at once; the newest wins.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CF_PROJECT: ${{ vars.CLOUDFLARE_PROJECT_NAME || 'hostel-mess-tracker' }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    name: Build and deploy
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type-check and build
+        run: bun run build
+
+      # Lets a first-ever run create the project instead of failing.
+      # Lets a first-ever run create the project instead of failing.
+      # GitHub expressions are substituted before the step runs, so these
+      # values reach Wrangler literally (the action does not use a shell).
+      - name: Ensure Pages project exists
+        continue-on-error: true
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages project create ${{ env.CF_PROJECT }} --production-branch=main
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=${{ env.CF_PROJECT }} --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
