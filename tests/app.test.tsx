@@ -1,0 +1,120 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, test, beforeEach } from "vite-plus/test";
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import App from "../src/App";
+import { dayType, monthStats, toCSV } from "../src/lib/mess";
+import { emptyData } from "../src/lib/storage";
+
+beforeEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+test("first run shows setup and samples are not written before the choice", async () => {
+  render(<App />);
+  expect(screen.getByText(/Set up your mess register/i)).toBeTruthy();
+  expect(localStorage.getItem("mess_tracker_v2")).toBeNull();
+});
+
+test("loading the sample month renders the overview with real numbers", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: /Load a sample month/i }));
+  expect(await screen.findByRole("heading", { name: "Overview" })).toBeTruthy();
+  expect(screen.getAllByText(/Net surplus/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Monthly billable revenue/i).length).toBeGreaterThan(0);
+  // Reference overview structure: action pills, hero, four metric cards, shortcut tiles.
+  expect(screen.getByRole("button", { name: /Log Today's Meal/i })).toBeTruthy();
+  for (const label of ["Service days", "Plates served", "Skipped sessions", "Avg expense / day"]) {
+    expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  }
+  for (const tile of ["Meal Calendar", "Add Expense", "Monthly Bill", "Mark Vacation"]) {
+    expect(screen.getAllByText(tile).length).toBeGreaterThan(0);
+  }
+  expect(JSON.parse(localStorage.getItem("mess_tracker_v2")!).logs).toBeTruthy();
+});
+
+test("logging a full day persists and shows an undo action", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: /Start empty/i }));
+  await user.click(screen.getAllByRole("button", { name: "Meals" })[0]);
+  await user.click(screen.getByRole("button", { name: /^All \(\d+\)$/ }));
+  expect(screen.getByRole("status").textContent).toContain("Day updated");
+  expect(screen.getByRole("button", { name: /Undo/ })).toBeTruthy();
+  const saved = JSON.parse(localStorage.getItem("mess_tracker_v2")!);
+  expect(Object.keys(saved.logs).length).toBe(1);
+});
+
+test("meal count input keeps focus while typing", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: /Start empty/i }));
+  await user.click(screen.getAllByRole("button", { name: "Meals" })[0]);
+  const input = screen.getByLabelText("Breakfast plates count") as HTMLInputElement;
+  await user.click(input);
+  await user.keyboard("42");
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("42");
+});
+
+test("vacation range writes every day in the span", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: /Start empty/i }));
+  await user.click(screen.getByRole("button", { name: /Vacation range/i }));
+  const dialog = await screen.findByRole("dialog");
+  const [from, to] = dialog.querySelectorAll<HTMLInputElement>("input[type=date]");
+  fireEvent.change(from, { target: { value: "2026-12-01" } });
+  fireEvent.change(to, { target: { value: "2026-12-04" } });
+  await user.click(within(dialog).getByRole("button", { name: /^Mark vacation$/i }));
+  const saved = JSON.parse(localStorage.getItem("mess_tracker_v2")!);
+  expect(Object.keys(saved.logs).length).toBe(4);
+  expect(Object.values(saved.logs).every((l: any) => l.status === "vacation")).toBe(true);
+});
+
+test("month stats ignore unlogged days and tolerate legacy records", () => {
+  const data = emptyData();
+  data.logs["2026-12-01"] = { status: "active", meals: { breakfast: 10, lunch: 0, hitea: 10, dinner: 10 }, note: "" };
+  data.logs["2026-12-02"] = { status: "active", meals: {} as never, note: "" };
+  const stats = monthStats(data, 2026, 11);
+  // A day saved with all-zero sittings counts as no service, not as a crash.
+  expect(stats.activeDays).toBe(1);
+  expect(stats.vacationDays).toBe(1);
+  expect(stats.totalPlates).toBe(30);
+  expect(dayType(data.logs["2026-12-01"])).toBe("partial");
+  expect(dayType(data.logs["2026-12-02"])).toBe("vacation");
+});
+
+test("CSV export neutralises formula injection", () => {
+  expect(toCSV([["=SUM(A1)"], ["+91 999"], ["plain"]])).toBe("'=SUM(A1)\r\n'+91 999\r\nplain");
+});
+
+test("dialog styles keep native centring (Tailwind preflight resets margin)", () => {
+  // Tailwind's preflight sets `margin: 0` on all elements, which silently
+  // cancels the browser's default `margin: auto` for <dialog> and pins every
+  // modal to the top-left corner. Guard against that regression.
+  const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8");
+  const rule = css.slice(css.indexOf(".dialog {"), css.indexOf(".dialog::backdrop"));
+  expect(rule).toContain("margin: auto");
+  expect(rule).toContain("position: fixed");
+});
+
+test("opening another page scrolls the document back to the top", async () => {
+  // The app scrolls the window (not <main>). If navigation forgets to reset it,
+  // cards near the bottom of Overview open their page at the old offset.
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: /Load a sample month/i }));
+  await screen.findByRole("heading", { name: "Overview" });
+
+  window.scrollTo(0, 700);
+  await user.click(screen.getByRole("button", { name: /Meal Calendar/i }));
+  expect(window.scrollY).toBe(0);
+
+  window.scrollTo(0, 700);
+  await user.click(screen.getAllByRole("button", { name: "Meals" })[0]);
+  expect(window.scrollY).toBe(0);
+});

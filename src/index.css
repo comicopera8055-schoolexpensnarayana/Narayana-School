@@ -1,0 +1,303 @@
+@import "tailwindcss";
+
+@theme {
+  /* Material 3 type: one family, clear scale. */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  /* Surfaces */
+  --color-paper: #eef1fb;
+  --color-card: #ffffff;
+  --color-inset: #e7ebf9;
+  --color-ink: #1a1b2e;
+  --color-ink-soft: #4b4d68;
+  --color-ink-faint: #5f6280;
+  --color-rule: #e0e4f3;
+  --color-rule-strong: #bfc5de;
+
+  /* Primary — indigo */
+  --color-moss: #4f46e5;
+  --color-moss-soft: #e5e2ff;
+
+  /* Tertiary — amber */
+  --color-brass: #b45309;
+  --color-brass-soft: #ffeedd;
+
+  /* Error — red */
+  --color-brick: #ba1a1a;
+  --color-brick-soft: #ffe1de;
+
+  /* Extra accents */
+  --color-teal: #0f766e;
+  --color-teal-soft: #cdf5ef;
+  --color-plum: #7c3aed;
+  --color-plum-soft: #f0e6ff;
+  --color-sky: #0369a1;
+  --color-sky-soft: #dcefff;
+
+  /* Shapes — Material 3 friendly */
+  --radius-xs: 10px;
+  --radius-sm: 14px;
+  --radius-md: 20px;
+  --radius-lg: 28px;
+
+  --shadow-m3-1: 0 1px 2px rgba(26, 27, 46, 0.06), 0 2px 6px rgba(26, 27, 46, 0.05);
+  --shadow-m3-2: 0 2px 6px rgba(26, 27, 46, 0.07), 0 8px 20px -6px rgba(26, 27, 46, 0.12);
+  --shadow-m3-3: 0 8px 24px -6px rgba(79, 70, 229, 0.28), 0 2px 8px rgba(26, 27, 46, 0.08);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-moss);
+    outline-offset: 2px;
+  }
+
+  .tnum {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" on;
+  }
+
+  .rule-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--color-ink-faint);
+  }
+
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
+  .field {
+    width: 100%;
+    border: 1.5px solid transparent;
+    border-radius: var(--radius-sm);
+    background: var(--color-inset);
+    padding: 0.6rem 0.85rem;
+    font-size: 0.875rem;
+    color: var(--color-ink);
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .field:hover {
+    background: #dfe5f8;
+  }
+
+  .field:focus {
+    outline: none;
+    background: #fff;
+    border-color: var(--color-moss);
+    box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.12);
+  }
+
+  .field::placeholder {
+    color: #6b6e8c;
+  }
+
+  /* ---------------- buttons ---------------- */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    border-radius: 9999px;
+    font-size: 0.8125rem;
+    font-weight: 650;
+    letter-spacing: 0.005em;
+    padding: 0.55rem 1.05rem;
+    border: 1.5px solid transparent;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .btn:active {
+    transform: scale(0.97);
+  }
+
+  .btn-primary {
+    background: linear-gradient(135deg, #5b52f0, #4338ca);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(79, 70, 229, 0.28);
+  }
+
+  .btn-primary:hover {
+    background: linear-gradient(135deg, #665df2, #4b40d6);
+    box-shadow: 0 4px 14px rgba(79, 70, 229, 0.34);
+  }
+
+  .btn-ghost {
+    background: var(--color-card);
+    border-color: var(--color-rule);
+    color: var(--color-ink-soft);
+  }
+
+  .btn-ghost:hover {
+    background: var(--color-moss-soft);
+    border-color: #c9c4ff;
+    color: var(--color-moss);
+  }
+
+  .btn-tonal {
+    background: var(--color-moss-soft);
+    color: #3f35c9;
+    border-color: transparent;
+  }
+
+  .btn-tonal:hover {
+    background: #d8d3ff;
+  }
+
+  .btn-quiet {
+    background: transparent;
+    color: var(--color-ink-soft);
+    border-color: transparent;
+  }
+
+  .btn-quiet:hover {
+    background: var(--color-inset);
+    color: var(--color-ink);
+  }
+
+  .btn-danger {
+    background: var(--color-brick);
+    color: #fff;
+    border-color: var(--color-brick);
+    box-shadow: 0 2px 8px rgba(186, 26, 26, 0.24);
+  }
+
+  .btn-danger:hover {
+    background: #a11515;
+  }
+
+  /* ---------------- surfaces ---------------- */
+  .card {
+    background: var(--color-card);
+    border: 1px solid rgba(224, 228, 243, 0.9);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-m3-1);
+  }
+
+  .metric {
+    border-radius: var(--radius-md);
+    padding: 1rem;
+    border: 1px solid transparent;
+  }
+
+  .dialog {
+    /* Tailwind preflight sets margin:0 on everything, which cancels the
+       browser's native `margin:auto` centring for <dialog>. Restore it so
+       modals open in the middle of the screen instead of the top-left. */
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    border: none;
+    border-radius: var(--radius-lg);
+    background: var(--color-card);
+    color: var(--color-ink);
+    padding: 0;
+    width: min(100% - 2rem, 32rem);
+    max-height: min(88dvh, 48rem);
+    box-shadow: 0 24px 60px -20px rgba(26, 27, 46, 0.45);
+  }
+
+  .dialog::backdrop {
+    background: rgba(26, 27, 46, 0.45);
+    backdrop-filter: blur(3px);
+  }
+
+  .dialog[open] {
+    display: flex;
+    flex-direction: column;
+    animation: dialog-in 180ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* ---------- print ---------- */
+.print-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    background-image: none !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .print-sheet,
+  .print-sheet * {
+    visibility: visible;
+  }
+
+  .print-sheet {
+    display: block;
+    position: absolute;
+    inset: 0;
+    padding: 0;
+    background: #fff;
+    color: #111;
+    font-size: 11px;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}
