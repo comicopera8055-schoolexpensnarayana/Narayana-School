@@ -1,10 +1,10 @@
-name: Deploy to Cloudflare Pages
+name: Deploy to Cloudflare Workers
 
-# Optional CI path. Use this only if your Cloudflare Pages project is NOT
-# connected to this repository in the Cloudflare dashboard.
-#
-# If the project IS Git-connected, Cloudflare builds on every push by itself
-# and this workflow just skips — it does not need any secrets.
+# Optional CI path. Cloudflare Workers Builds already deploys on every push
+# when the Worker is connected to this repository, so this workflow normally
+# skips itself. Enable it only if you would rather deploy from GitHub Actions:
+# add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID under
+# Settings -> Secrets and variables -> Actions.
 on:
   push:
     branches: ["**"]
@@ -16,11 +16,9 @@ permissions:
 
 # Never run two deploys for the same branch at once; the newest wins.
 concurrency:
-  group: pages-${{ github.ref }}
+  group: worker-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CF_PROJECT: ${{ vars.CLOUDFLARE_PROJECT_NAME || 'hostel-mess-tracker' }}
 
 jobs:
   deploy:
@@ -37,7 +35,7 @@ jobs:
         run: |
           if [ -z "$CF_TOKEN" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Deploy skipped::No CLOUDFLARE_API_TOKEN secret. If your Cloudflare Pages project is connected to this repo, Cloudflare deploys on its own and this workflow is not needed."
+            echo "::notice title=Deploy skipped::No CLOUDFLARE_API_TOKEN secret. If the Cloudflare Worker is connected to this repo, Cloudflare deploys on its own and this workflow is not needed."
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
@@ -60,22 +58,11 @@ jobs:
         if: steps.creds.outputs.ready == 'true'
         run: bun run build
 
-      # Lets a first-ever run create the project instead of failing.
-      # GitHub expressions are substituted before the step runs, so these
-      # values reach Wrangler literally (the action does not use a shell).
-      - name: Ensure Pages project exists
-        if: steps.creds.outputs.ready == 'true'
-        continue-on-error: true
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages project create ${{ env.CF_PROJECT }} --production-branch=main
-
+      # `wrangler deploy` reads wrangler.jsonc, which points at ./dist.
       - name: Deploy
         if: steps.creds.outputs.ready == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=${{ env.CF_PROJECT }} --branch=${{ github.ref_name }} --commit-hash=${{ github.sha }}
+          command: deploy
