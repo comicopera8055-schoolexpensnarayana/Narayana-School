@@ -1,0 +1,15 @@
+# Cloudflare Pages headers. Browsers honour these on the deployed site.
+
+# Vite fingerprints filenames, so these can be cached forever.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Always revalidate the document so a new deploy is picked up immediately.
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: geolocation=(), microphone=(), camera=()
