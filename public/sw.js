@@ -7,7 +7,7 @@
  *
  * Bump CACHE_VERSION on release: it names the cache and triggers cleanup.
  */
-const CACHE_VERSION = "v3";
+const CACHE_VERSION = "v4";
 const CACHE_NAME = `mess-tracker-${CACHE_VERSION}`;
 
 // Everything needed for a cold, offline start. Fonts and hashed bundles are
@@ -21,9 +21,14 @@ self.addEventListener("install", (event) => {
       await cache.addAll(SHELL);
       // Cache the current build's hashed assets so the first offline load works.
       try {
-        const response = await fetch("/index.html", { cache: "reload" });
+        const response = await fetch("/", { cache: "reload" });
         const html = await response.clone().text();
-        await cache.put("/index.html", response);
+        const shell = new Response(html, {
+          status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        });
+        await cache.put("/", shell.clone());
+        await cache.put("/index.html", shell);
         const urls = new Set();
         for (const match of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) urls.add(match[1]);
         urls.add("/icons/icon-192.png");
@@ -60,14 +65,29 @@ self.addEventListener("activate", (event) => {
 /** Hashed files never change, so they can be served without revalidation. */
 const isImmutable = (url) => url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/");
 
+/* Cloudflare serves /index.html as a 307 to /. A cached response that is the
+ * product of a redirect has `redirected === true`, and Chromium refuses to
+ * satisfy a navigation with one — the page fails with net::ERR_FAILED and the
+ * user sees Chrome's offline error even though the shell is cached. Rebuilding
+ * the response clears that flag. */
+async function plainShell(response) {
+  if (!response || !response.redirected) return response;
+  const body = await response.blob();
+  return new Response(body, {
+    status: 200,
+    statusText: "OK",
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
+}
+
 /** Looks a page up by path, ignoring query strings and trailing slashes. */
 async function matchPage(cache, pathname) {
-  return (
-    (await cache.match(pathname, { ignoreSearch: true })) ||
-    (await cache.match(pathname.replace(/\/$/, "") || "/")) ||
-    (await cache.match("/index.html")) ||
-    (await cache.match("/"))
-  );
+  const candidates = [pathname, pathname.replace(/\/$/, "") || "/", "/", "/index.html"];
+  for (const key of candidates) {
+    const hit = await cache.match(key, { ignoreSearch: true });
+    if (hit) return plainShell(hit);
+  }
+  return null;
 }
 
 self.addEventListener("fetch", (event) => {
@@ -89,18 +109,18 @@ self.addEventListener("fetch", (event) => {
         const cache = await caches.open(CACHE_NAME);
         try {
           const response = await fetch(request);
-          if (response.ok) cache.put("/index.html", response.clone());
-          return response;
-        } catch (error) {
-          console.log("[sw] navigation offline:", url.pathname, String(error));
-          let shell = null;
-          try {
-            shell = await matchPage(cache, url.pathname);
-          } catch (matchError) {
-            console.log("[sw] cache match threw:", String(matchError));
+          if (response.ok && response.type === "basic") {
+            const copy = new Response(await response.clone().text(), {
+              status: 200,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            });
+            cache.put("/", copy.clone());
+            cache.put("/index.html", copy);
           }
-          console.log("[sw] shell found:", Boolean(shell), shell ? shell.status : "none");
-          return shell || new Response("Offline and not cached", { status: 503, headers: { "Content-Type": "text/plain" } });
+          return response;
+        } catch {
+          const shell = await matchPage(cache, url.pathname);
+          return shell || new Response("Offline", { status: 503, statusText: "Offline" });
         }
       })(),
     );
