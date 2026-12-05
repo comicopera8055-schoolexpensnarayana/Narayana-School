@@ -32,6 +32,7 @@ The site is a static single-page app, so `dist/` is all that ships.
 
 | Setting | Value |
 | --- | --- |
+| Production branch | `main` (required — if this is blank, Cloudflare never starts a build) |
 | Framework preset | None (or Vite) |
 | Build command | `bun run build` |
 | Output directory | `dist` |
