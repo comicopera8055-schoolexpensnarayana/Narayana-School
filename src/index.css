@@ -27,6 +27,15 @@
   --color-brick: #ba1a1a;
   --color-brick-soft: #ffe1de;
 
+  /* iOS system colours (calendar + switches) */
+  --color-ios-green: #34c759;
+  --color-ios-red: #ff3b30;
+  --color-ios-gray: #8e8e93;
+  --color-ios-gray-2: #c7c7cc;
+  --color-ios-track: #e9e9eb;
+  --color-ios-group: #f2f2f7;
+  --color-ios-sep: #e3e3e8;
+
   /* Extra accents */
   --color-teal: #0f766e;
   --color-teal-soft: #cdf5ef;
@@ -210,6 +219,161 @@
     border-radius: var(--radius-md);
     padding: 1rem;
     border: 1px solid transparent;
+  }
+
+  /* ---------------- iOS calendar ---------------- */
+  .ios-day {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding-top: 5px;
+    border-radius: 12px;
+    transition: background-color 120ms ease, transform 120ms ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .ios-day:active {
+    transform: scale(0.94);
+  }
+
+  .ios-day-num {
+    display: grid;
+    place-items: center;
+    height: 32px;
+    width: 32px;
+    border-radius: 9999px;
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink);
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  /* Selected day: iOS fills the number with the system tint. */
+  .ios-day[aria-pressed="true"] .ios-day-num {
+    background: var(--color-ios-red);
+    color: #fff;
+    font-weight: 600;
+    box-shadow: 0 2px 6px rgba(255, 59, 48, 0.35);
+  }
+
+  /* Today before selection: tinted number, no fill. */
+  .ios-day[data-today="true"]:not([aria-pressed="true"]) .ios-day-num {
+    color: var(--color-ios-red);
+    font-weight: 700;
+  }
+
+  .ios-day[aria-pressed="true"] .ios-pill {
+    background: #3a3a3c;
+    color: #fff;
+  }
+
+  .ios-pill {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border-radius: 9999px;
+    padding: 1px 5px;
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: #fff;
+    background: var(--color-ios-gray);
+  }
+
+  .ios-pill-green {
+    background: var(--color-ios-green);
+  }
+
+  .ios-pill-amber {
+    background: #ff9500;
+  }
+
+  .ios-pill-red {
+    background: var(--color-ios-red);
+  }
+
+  .ios-group {
+    background: var(--color-card);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+
+  .ios-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 46px;
+    padding: 0.5rem 0.875rem;
+  }
+
+  .ios-row + .ios-row {
+    border-top: 0.5px solid var(--color-ios-sep);
+    margin-left: 0.875rem;
+    padding-left: 0;
+  }
+
+  /* iOS switch: 51 x 31 with a 27px knob. */
+  .ios-switch {
+    position: relative;
+    height: 31px;
+    width: 51px;
+    flex-shrink: 0;
+    border-radius: 9999px;
+    background: var(--color-ios-gray-2);
+    transition: background-color 200ms ease;
+  }
+
+  .ios-switch[aria-checked="true"] {
+    background: var(--color-ios-green);
+  }
+
+  .ios-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    height: 27px;
+    width: 27px;
+    border-radius: 9999px;
+    background: #fff;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15), 0 1px 1px rgba(0, 0, 0, 0.16);
+    transition: transform 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
+  }
+
+  .ios-switch[aria-checked="true"]::after {
+    transform: translateX(20px);
+  }
+
+  .ios-stepper {
+    display: inline-flex;
+    align-items: stretch;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--color-ios-group);
+  }
+
+  .ios-stepper button {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    font-size: 17px;
+    font-weight: 400;
+    color: var(--color-ios-gray);
+    transition: background-color 120ms ease;
+  }
+
+  .ios-stepper button:disabled {
+    opacity: 0.35;
+  }
+
+  .ios-stepper button:active {
+    background: rgba(0, 0, 0, 0.06);
   }
 
   .dialog {

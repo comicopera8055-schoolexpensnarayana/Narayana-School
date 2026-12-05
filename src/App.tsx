@@ -11,6 +11,7 @@ import {
 import {
   dailyBudget,
   dayType,
+  daysInMonth,
   downloadFile,
   formatINR,
   formatNumberIN,
@@ -219,7 +220,10 @@ export default function App() {
     const next = new Date(year, month + delta, 1);
     setYear(next.getFullYear());
     setMonth(next.getMonth());
-    setSelectedDate(toDateKey(next.getFullYear(), next.getMonth(), 1));
+    // Keep the day the operator was looking at (clamped to the shorter month)
+    // so stepping through months stays on the same date.
+    const day = Math.min(parseDateKey(selectedDate).getDate(), daysInMonth(next.getFullYear(), next.getMonth()));
+    setSelectedDate(toDateKey(next.getFullYear(), next.getMonth(), day));
   }
 
   /* ---------------- exports ---------------- */
@@ -535,6 +539,7 @@ export default function App() {
                     goToDate(selectedDate);
                     navigate("expenses");
                   }}
+                  onShiftMonth={shiftMonth}
                   todayKey={TODAY_KEY}
                 />
               ) : null}

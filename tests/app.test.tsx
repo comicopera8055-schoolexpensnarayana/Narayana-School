@@ -41,7 +41,7 @@ test("logging a full day persists and shows an undo action", async () => {
   render(<App />);
   await user.click(screen.getByRole("button", { name: /Start empty/i }));
   await user.click(screen.getAllByRole("button", { name: "Meals" })[0]);
-  await user.click(screen.getByRole("button", { name: /^All \(\d+\)$/ }));
+  await user.click(screen.getByRole("button", { name: /^Serve all \(\d+\)$/ }));
   expect(screen.getByRole("status").textContent).toContain("Day updated");
   expect(screen.getByRole("button", { name: /Undo/ })).toBeTruthy();
   const saved = JSON.parse(localStorage.getItem("mess_tracker_v2")!);
