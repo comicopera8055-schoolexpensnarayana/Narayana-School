@@ -24,28 +24,29 @@ bun run dev        # http://localhost:5173
 | `bun run test` | Behaviour tests (happy-dom), writes `test-results/junit.xml` |
 | `bun run lint` | Lint with the Vite+ Oxlint rules |
 
-## Deploy to Cloudflare Pages
+## Deploy to Cloudflare
 
-The site is a static single-page app, so `dist/` is all that ships.
-
-**If you connect a Git repository**, use these Pages settings:
+This project deploys as a **Cloudflare Worker with static assets** (not a
+Pages project). `wrangler.jsonc` tells Cloudflare where the built files are, so
+a Git-connected Worker builds and deploys on every push with no other setup.
 
 | Setting | Value |
 | --- | --- |
-| Production branch | `main` (required — if this is blank, Cloudflare never starts a build) |
-| Framework preset | None (or Vite) |
 | Build command | `bun run build` |
-| Output directory | `dist` |
-| Environment variable | `BUN_VERSION` = `1.4.5` |
+| Deploy command | `npx wrangler deploy` |
+| Build variable | `BUN_VERSION` = `1.4.5` |
+
+`wrangler.jsonc` pins the Worker name (`soft-pine-143c`) and serves `./dist`
+with `not_found_handling: single-page-application`, so refreshing on any path
+loads the app instead of a 404.
 
 `BUN_VERSION` matches the pinned `packageManager` field. Do not use `latest` —
 Cloudflare's installer can fail with a 403 when resolving it.
 
-**If you deploy straight from your machine**, build and upload the output:
+**From your own machine** (builds, then deploys with your Cloudflare login):
 
 ```sh
-bun run build
-bunx wrangler pages deploy dist --project-name hostel-mess-tracker
+bun run deploy
 ```
 
 ## How data is stored
