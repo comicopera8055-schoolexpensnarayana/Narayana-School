@@ -56,3 +56,15 @@ The same screen restores a backup file.
 
 Because there is no backend, moving to a new device means moving the backup
 file. Nothing is sent to Cloudflare or anywhere else.
+
+## Publish the repository
+
+The workspace where this was built has no GitHub credentials, so the initial
+push happens from your machine. Download the source, then:
+
+```sh
+git remote add origin https://github.com/<your-username>/hostel-mess-tracker.git
+git push -u origin main
+```
+
+Both commits are already in the repo, so nothing needs committing first.
