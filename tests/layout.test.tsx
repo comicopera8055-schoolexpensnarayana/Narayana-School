@@ -22,3 +22,20 @@ test("mobile shell exposes the four tabs and a quick-add FAB", async () => {
   await user.click(within(dialog).getByText("Mark vacation"));
   expect(await screen.findByRole("heading", { name: /Mark a vacation range/i })).toBeTruthy();
 });
+
+test("the FAB sits above the tab bar on a notched iPhone", async () => {
+  // Regression: the FAB used a fixed 76px offset while the bar grows by
+  // env(safe-area-inset-bottom) on iPhones with a home indicator. The bar
+  // reached ~94px, so the FAB overlapped it and covered the Billing tab.
+  // Geometry cannot be measured in happy-dom, so pin the shared variable.
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: /Load a sample month/i }));
+
+  const nav = screen.getAllByRole("navigation", { name: "Main" }).at(-1)!;
+  const fab = screen.getByRole("button", { name: "Quick add" });
+
+  // Both offset from the same measured height, so they cannot drift apart.
+  expect(nav.classList.contains("bottom-nav")).toBe(true);
+  expect(fab.style.bottom).toBe("calc(var(--nav-h) + 0.75rem)");
+});

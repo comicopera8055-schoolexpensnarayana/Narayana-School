@@ -55,6 +55,35 @@
   --shadow-m3-3: 0 8px 24px -6px rgba(79, 70, 229, 0.28), 0 2px 8px rgba(26, 27, 46, 0.08);
 }
 
+/* Height of the fixed bottom tab bar, including the iPhone home-indicator
+ * inset. One source of truth: the bar, the FAB and the page's bottom padding
+ * all read it, so the FAB can never drift onto the bar or hide Billing when
+ * env(safe-area-inset-bottom) kicks in on a notched device. */
+:root {
+  --nav-h: 3.75rem;
+}
+
+@supports (padding-bottom: env(safe-area-inset-bottom)) {
+  :root {
+    --nav-h: calc(3.75rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* Top safe area: the iPhone status bar and Dynamic Island sit over the page
+ * because the viewport uses viewport-fit=cover. Pad the header instead of the
+ * body so the sticky header keeps its background behind the status bar. */
+.top-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* The fixed tab bar. Height comes from --nav-h so the FAB and the page's
+ * bottom padding stay in step; the padding keeps the tabs above the iPhone
+ * home indicator instead of behind it. */
+.bottom-nav {
+  height: var(--nav-h);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
 @layer base {
   html {
     -webkit-text-size-adjust: 100%;

@@ -432,7 +432,7 @@ export default function App() {
   return (
     <div className="flex min-h-[100dvh] flex-col">
       {/* ---------- top bar ---------- */}
-      <header className="no-print sticky top-0 z-30 border-b border-white/60 bg-white/85 backdrop-blur-md">
+      <header className="top-safe no-print sticky top-0 z-30 border-b border-white/60 bg-white/85 backdrop-blur-md">
         <div className="flex items-center gap-2 px-3 py-2.5 sm:gap-3 sm:px-5">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#5b52f0] to-[#7c3aed] text-white shadow-[0_2px_10px_rgba(79,70,229,0.4)]">
@@ -598,7 +598,7 @@ export default function App() {
 
         {/* ---------- main ---------- */}
         <main id="main-scroll" className="min-w-0 flex-1">
-          <div className="mx-auto w-full max-w-5xl px-3 pb-32 pt-4 sm:px-5 md:pb-12">
+          <div className="mx-auto w-full max-w-5xl px-3 pt-4 pb-[calc(var(--nav-h)+6rem)] sm:px-5 md:pb-12">
             <PageHead page={page} stats={stats} year={year} month={month} />
 
             <div className="mt-4">
@@ -687,7 +687,8 @@ export default function App() {
       <button
         type="button"
         onClick={() => setQuickOpen(true)}
-        className="no-print fixed bottom-[4.75rem] right-4 z-40 grid h-14 w-14 place-items-center rounded-lg bg-gradient-to-br from-[#5b52f0] to-[#4338ca] text-white shadow-[0_8px_20px_-4px_rgba(79,70,229,0.55)] transition active:scale-90 md:hidden"
+        className="no-print fixed right-4 z-40 grid h-14 w-14 place-items-center rounded-full bg-gradient-to-br from-[#5b52f0] to-[#4338ca] text-white shadow-[0_8px_20px_-4px_rgba(79,70,229,0.55)] transition active:scale-90 md:hidden"
+        style={{ bottom: "calc(var(--nav-h) + 0.75rem)" }}
         aria-label="Quick add"
       >
         <IconPlus className="h-6 w-6" />
@@ -758,7 +759,7 @@ export default function App() {
       {/* ---------- mobile nav ---------- */}
       <nav
         aria-label="Main"
-        className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-[var(--color-rule)] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+        className="bottom-nav no-print fixed inset-x-0 bottom-0 z-30 border-t border-[var(--color-rule)] bg-white/95 backdrop-blur-md md:hidden"
       >
         <div className="grid grid-cols-4">
           {NAV.map((item) => {
@@ -770,7 +771,7 @@ export default function App() {
                 type="button"
                 onClick={() => navigate(item.page)}
                 aria-current={active ? "page" : undefined}
-                className={`flex flex-col items-center gap-0.5 py-2 text-[10px] font-bold transition ${
+                className={`flex h-full flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition ${
                   active ? "text-[#3f35c9]" : "text-ink-faint"
                 }`}
               >
