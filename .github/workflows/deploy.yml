@@ -39,7 +39,6 @@ jobs:
         run: bun run build
 
       # Lets a first-ever run create the project instead of failing.
-      # Lets a first-ever run create the project instead of failing.
       # GitHub expressions are substituted before the step runs, so these
       # values reach Wrangler literally (the action does not use a shell).
       - name: Ensure Pages project exists
