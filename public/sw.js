@@ -7,7 +7,7 @@
  *
  * Bump CACHE_VERSION on release: it names the cache and triggers cleanup.
  */
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 const CACHE_NAME = `mess-tracker-${CACHE_VERSION}`;
 
 // Everything needed for a cold, offline start. Fonts and hashed bundles are
@@ -60,6 +60,16 @@ self.addEventListener("activate", (event) => {
 /** Hashed files never change, so they can be served without revalidation. */
 const isImmutable = (url) => url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/");
 
+/** Looks a page up by path, ignoring query strings and trailing slashes. */
+async function matchPage(cache, pathname) {
+  return (
+    (await cache.match(pathname, { ignoreSearch: true })) ||
+    (await cache.match(pathname.replace(/\/$/, "") || "/")) ||
+    (await cache.match("/index.html")) ||
+    (await cache.match("/"))
+  );
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -71,17 +81,19 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname === "/sw.js" || url.pathname.startsWith("/api/")) return;
 
   // Navigations: network first so a new deploy is picked up, cache as fallback.
+  // Every path resolves to the cached shell — the app routes internally, so a
+  // deep link or an installed-app launch must never hit the network dead end.
   if (request.mode === "navigate") {
     event.respondWith(
       (async () => {
+        const cache = await caches.open(CACHE_NAME);
         try {
           const response = await fetch(request);
-          const cache = await caches.open(CACHE_NAME);
-          cache.put("/index.html", response.clone());
+          if (response.ok) cache.put("/index.html", response.clone());
           return response;
         } catch {
-          const cache = await caches.open(CACHE_NAME);
-          return (await cache.match("/index.html")) || (await cache.match("/")) || Response.error();
+          const shell = await matchPage(cache, url.pathname);
+          return shell || new Response("Offline and not cached", { status: 503, headers: { "Content-Type": "text/plain" } });
         }
       })(),
     );
@@ -91,7 +103,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      const cached = await cache.match(request);
+      const cached = await cache.match(request, { ignoreSearch: true });
       if (cached) {
         // Refresh immutable entries only if they somehow went stale.
         if (!isImmutable(url)) {
