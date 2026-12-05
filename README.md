@@ -27,27 +27,37 @@ bun run dev        # http://localhost:5173
 ## Deploy to Cloudflare
 
 This project deploys as a **Cloudflare Worker with static assets** (not a
-Pages project). `wrangler.jsonc` tells Cloudflare where the built files are, so
-a Git-connected Worker builds and deploys on every push with no other setup.
+Pages project). `wrangler.jsonc` names the Worker and serves `./dist`.
+
+### Git-connected builds (the current setup)
+
+Cloudflare installs dependencies, then runs the **Deploy command**. It does
+**not** run a build step unless one is configured — leaving that field empty
+is what produced `assets.directory dist does not exist`. Use either setup:
 
 | Setting | Value |
 | --- | --- |
 | Build command | `bun run build` |
 | Deploy command | `npx wrangler deploy` |
-| Build variable | `BUN_VERSION` = `1.4.5` |
 
-`wrangler.jsonc` pins the Worker name (`soft-pine-143c`) and serves `./dist`
-with `not_found_handling: single-page-application`, so refreshing on any path
-loads the app instead of a 404.
+Or leave the Build command empty and use:
 
-`BUN_VERSION` matches the pinned `packageManager` field. Do not use `latest` —
-Cloudflare's installer can fail with a 403 when resolving it.
+| Setting | Value |
+| --- | --- |
+| Build command | *(empty)* |
+| Deploy command | `node scripts/deploy.mjs` |
 
-**From your own machine** (builds, then deploys with your Cloudflare login):
+`scripts/deploy.mjs` builds first, checks `dist/index.html` exists, then
+deploys, so a missing build can no longer reach Wrangler.
+
+### From your own machine
 
 ```sh
-bun run deploy
+bun run deploy     # build, then wrangler deploy
 ```
+
+Both paths need `BUN_VERSION` = `1.4.5` only if you want to pin Bun; the
+default Cloudflare image already ships a compatible version.
 
 ## How data is stored
 
