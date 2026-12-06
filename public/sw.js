@@ -7,7 +7,7 @@
  *
  * Bump CACHE_VERSION on release: it names the cache and triggers cleanup.
  */
-const CACHE_VERSION = "v5";
+const CACHE_VERSION = "v6";
 const CACHE_NAME = `mess-tracker-${CACHE_VERSION}`;
 
 // Everything needed for a cold, offline start. Fonts and hashed bundles are
@@ -202,4 +202,8 @@ self.addEventListener("notificationclick", (event) => {
 // Lets the page ask a waiting worker to take over immediately.
 self.addEventListener("message", (event) => {
   if (event.data === "SKIP_WAITING") self.skipWaiting();
+  // Lets the page confirm which build is actually running on this phone.
+  if (event.data && event.data.type === "version" && event.ports[0]) {
+    event.ports[0].postMessage({ version: CACHE_VERSION });
+  }
 });

@@ -73,6 +73,13 @@ function urlBase64ToBytes(value: string): Uint8Array {
   return out;
 }
 
+/** base64url without padding, matching how the server sends keys. */
+function b64urlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 /** The server derives its public key from the private one; we ask for it. */
 async function serverPublicKey(): Promise<{ key: string | null; ready: boolean }> {
   try {
@@ -86,10 +93,61 @@ async function serverPublicKey(): Promise<{ key: string | null; ready: boolean }
 }
 
 async function registration(): Promise<ServiceWorkerRegistration> {
-  await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  /* Push is handled by the service worker, and a worker installed before this
+   * feature existed has no "push" handler: the push service still answers 201
+   * but the phone silently shows nothing. A waiting worker is newer, so let it
+   * take over before subscribing, otherwise the subscription would be bound to
+   * the outdated worker. */
+  if (reg.waiting) {
+    reg.waiting.postMessage("SKIP_WAITING");
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 3000);
+      navigator.serviceWorker.addEventListener(
+        "controllerchange",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+    });
+  }
   // ready resolves once an active worker controls the page, which is what
   // pushManager needs.
   return navigator.serviceWorker.ready;
+}
+
+/** Asks the service worker which cache/engine version it is running. */
+export async function workerVersion(): Promise<string | null> {
+  const reg = await navigator.serviceWorker.getRegistration();
+  const worker = reg?.active;
+  if (!worker) return null;
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(null), 1500);
+    channel.port1.onmessage = (event) => {
+      clearTimeout(timer);
+      resolve(typeof event.data?.version === "string" ? event.data.version : null);
+    };
+    worker.postMessage({ type: "version" }, [channel.port2]);
+  });
+}
+
+/**
+ * Did this phone actually display the notification? The push service accepts a
+ * message without knowing whether the device can render it, so the only honest
+ * confirmation comes from the service worker's own notification list.
+ */
+export async function shownOnThisPhone(tagPrefix = "mess-"): Promise<number> {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg?.getNotifications) return -1;
+    const list = await reg.getNotifications();
+    return list.filter((item) => (item.tag || "").startsWith(tagPrefix)).length;
+  } catch {
+    return -1;
+  }
 }
 
 function describeLabel(): string {
@@ -126,13 +184,24 @@ export async function enablePush(): Promise<{ ok: boolean; message: string }> {
 
   try {
     const reg = await registration();
-    const existing = await reg.pushManager.getSubscription();
-    const subscription =
-      existing ??
-      (await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToBytes(key).slice().buffer,
-      }));
+    /* A push subscription is bound to the applicationServerKey it was created
+     * with. Keeping an old subscription after the server's key changes looks
+     * successful — the push service still answers 201 — but the phone cannot
+     * decrypt it, so no notification ever appears. Comparing the key we
+     * subscribed with against the server's current key makes that state
+     * detectable, and resubscribing repairs it. */
+    let subscription = await reg.pushManager.getSubscription();
+    const existingKey = subscription?.options?.applicationServerKey
+      ? b64urlEncode(new Uint8Array(subscription.options.applicationServerKey))
+      : "";
+    if (subscription && existingKey !== key) {
+      await subscription.unsubscribe().catch(() => {});
+      subscription = null;
+    }
+    subscription ??= await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToBytes(key).slice().buffer,
+    });
 
     const payload = subscription.toJSON() as { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
     const response = await fetch("/api/sync/push/subscribe", {
@@ -142,6 +211,8 @@ export async function enablePush(): Promise<{ ok: boolean; message: string }> {
         endpoint: payload.endpoint,
         keys: payload.keys,
         label: describeLabel(),
+        // Stored so the server can flag subscriptions tied to an old key.
+        vapid: key,
       }),
     });
     if (!response.ok) {
@@ -209,5 +280,34 @@ export async function sendTestPush(): Promise<{ ok: boolean; message: string }> 
       : { ok: false, message: "No device is subscribed yet." };
   } catch {
     return { ok: false, message: "Could not send the test. Check your connection." };
+  }
+}
+
+/**
+ * Called on every app open when reminders are enabled. Silent and guarded:
+ * it does nothing without permission, so it can never nag. If this phone's
+ * subscription was made with a different server key, it is replaced so future
+ * reminders actually decrypt.
+ */
+export async function refreshPushIfNeeded(): Promise<"ok" | "repaired" | "skipped"> {
+  try {
+    if (detectSupport() !== "ready") return "skipped";
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return "skipped";
+    const subscription = await reg.pushManager.getSubscription();
+    if (!subscription) return "skipped";
+
+    const { key, ready } = await serverPublicKey();
+    if (!ready || !key) return "skipped";
+
+    const existingKey = subscription.options?.applicationServerKey
+      ? b64urlEncode(new Uint8Array(subscription.options.applicationServerKey))
+      : "";
+    if (existingKey === key) return "ok";
+
+    const result = await enablePush();
+    return result.ok ? "repaired" : "skipped";
+  } catch {
+    return "skipped";
   }
 }

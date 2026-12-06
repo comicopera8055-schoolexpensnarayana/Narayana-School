@@ -28,6 +28,7 @@ import {
 } from "./lib/mess";
 import { emptyData, loadData, parseImport, saveData } from "./lib/storage";
 import { DEFAULT_REMINDERS } from "./lib/types";
+import { refreshPushIfNeeded } from "./lib/push";
 import { SyncEngine, type SyncStatus } from "./lib/sync";
 import type { SyncOp } from "./lib/sync-protocol";
 import { Modal, Segmented, Toast, type ToastMessage } from "./components/ui";
@@ -123,6 +124,17 @@ export default function App() {
     },
     [applyLocal, syncEngine],
   );
+
+  /* ---------------- reminder health ---------------- */
+  // Keeps this phone's push subscription usable. Silently repairs one that was
+  // created with an older server key, which otherwise fails invisibly.
+  useEffect(() => {
+    const inTest = Boolean(
+      (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VITEST,
+    );
+    if (inTest || !data.reminders.enabled) return;
+    void refreshPushIfNeeded();
+  }, [data.reminders.enabled]);
 
   /* ---------------- notification taps ---------------- */
   // A tapped reminder focuses the app and asks it to open the right page; the

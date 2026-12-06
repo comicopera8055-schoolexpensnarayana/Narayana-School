@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
 import type { ReminderSettings } from "../lib/types";
 import { DEFAULT_REMINDERS } from "../lib/types";
-import { detectSupport, disablePush, enablePush, isSubscribed, sendTestPush } from "../lib/push";
+import {
+  detectSupport,
+  disablePush,
+  enablePush,
+  isSubscribed,
+  sendTestPush,
+  shownOnThisPhone,
+  workerVersion,
+} from "../lib/push";
 
 /* Reminder card inside Mess settings.
  *
@@ -36,11 +44,16 @@ export default function RemindersCard({
   const [support, setSupport] = useState(() => detectSupport());
   const [subscribed, setSubscribed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState<string | null>(null);
+  const [shown, setShown] = useState<number | null>(null);
 
   useEffect(() => {
     let alive = true;
     void isSubscribed().then((active) => {
       if (alive) setSubscribed(active);
+    });
+    void workerVersion().then((v) => {
+      if (alive) setVersion(v);
     });
     return () => {
       alive = false;
@@ -67,6 +80,17 @@ export default function RemindersCard({
     try {
       const result = await sendTestPush();
       notify(result.message);
+      // Give the push a moment to be delivered, then ask this phone whether it
+      // actually has the notification. "Accepted" is not "displayed".
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const count = await shownOnThisPhone();
+        if (count > 0) {
+          setShown(count);
+          return;
+        }
+      }
+      setShown(0);
     } finally {
       setBusy(false);
     }
@@ -186,6 +210,23 @@ export default function RemindersCard({
                 This device will get both reminders.
               </p>
             ) : null}
+
+            {/* Honest, on-device delivery check: the server cannot see whether
+                a notification was displayed. */}
+            {shown === 0 ? (
+              <p className="mt-1.5 rounded-xs bg-[var(--color-brick-soft)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--color-brick)]">
+                The message reached Apple/Google, but this phone did not display it. Check that notifications are
+                allowed for Mess Tracker in your phone&apos;s settings, then try again.
+              </p>
+            ) : shown !== null ? (
+              <p className="mt-1.5 rounded-xs bg-[var(--color-teal-soft)] px-2.5 py-2 text-[11px] font-semibold text-[#0b5c58]">
+                Confirmed: this phone received the test notification.
+              </p>
+            ) : null}
+
+            <p className="mt-1.5 text-[10px] text-ink-faint">
+              App engine {version ?? "unknown"} (needs v6 for notifications).
+            </p>
           </div>
 
           <p className="text-[11px] leading-relaxed text-ink-faint">

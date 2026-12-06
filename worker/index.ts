@@ -196,6 +196,15 @@ export class Hall {
       label TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL
     )`);
+    // Added later: the VAPID public key the browser subscribed with. A
+    // subscription is cryptographically bound to that key; if the server key
+    // changes, old subscriptions keep getting 201 but never decrypt on the
+    // phone. Recording it lets the app detect and repair that.
+    try {
+      this.sql.exec("ALTER TABLE devices ADD COLUMN vapid TEXT NOT NULL DEFAULT ''");
+    } catch {
+      /* column already exists */
+    }
     // A reminder that has already gone out, so a later tick never repeats it.
     this.sql.exec(`CREATE TABLE IF NOT EXISTS sent_reminders (
       date TEXT NOT NULL,
@@ -403,8 +412,16 @@ export class Hall {
    */
   private async handleDiagnostics(): Promise<Response> {
     await this.warm();
+    const currentKey = (() => {
+      try {
+        const stored = this.sql.exec("SELECT value FROM config WHERE key = 'vapid'").toArray()[0];
+        return stored ? String(JSON.parse(String(stored.value)).x ?? "") : "";
+      } catch {
+        return "";
+      }
+    })();
     const devices = this.sql
-      .exec("SELECT endpoint, label, created_at FROM devices ORDER BY created_at")
+      .exec("SELECT endpoint, label, created_at, vapid FROM devices ORDER BY created_at")
       .toArray()
       .map((row) => {
         let host = "invalid";
@@ -413,10 +430,14 @@ export class Hall {
         } catch {
           /* keep "invalid" */
         }
+        const subscribedKey = String(row.vapid ?? "");
         return {
           host,
           label: String(row.label ?? ""),
           added: new Date(Number(row.created_at)).toISOString(),
+          // "unknown" means the device registered before this check existed;
+          // "stale" is the silent-failure case: 201 accepted, phone silent.
+          keyBinding: subscribedKey === "" ? "unknown" : subscribedKey === currentKey ? "current" : "stale",
         };
       });
     const sent = this.sql.exec("SELECT date, slot FROM sent_reminders ORDER BY date DESC, slot").toArray();
@@ -464,7 +485,12 @@ export class Hall {
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
     const config = await this.ensureVapid();
     if (!config) return Response.json({ error: "Push is not available." }, { status: 503 });
-    let body: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown }; label?: unknown };
+    let body: {
+      endpoint?: unknown;
+      keys?: { p256dh?: unknown; auth?: unknown };
+      label?: unknown;
+      vapid?: unknown;
+    };
     try {
       body = (await request.json()) as typeof body;
     } catch {
@@ -477,14 +503,21 @@ export class Hall {
       return Response.json({ error: "Invalid subscription" }, { status: 400 });
     }
     const label = typeof body.label === "string" ? body.label.slice(0, 80) : "";
+    // A subscription made with one VAPID key cannot be decrypted after the
+    // server switches keys, and the push service still returns 201 — the phone
+    // just stays silent. Recording the key the client used lets the status
+    // endpoint spot stale subscriptions instead of pretending all is well.
+    const vapid = typeof body.vapid === "string" ? body.vapid.slice(0, 200) : "";
     this.sql.exec(
-      `INSERT INTO devices (endpoint, p256dh, auth, label, created_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label`,
+      `INSERT INTO devices (endpoint, p256dh, auth, label, created_at, vapid) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth,
+         label = excluded.label, vapid = excluded.vapid`,
       endpoint,
       p256dh,
       auth,
       label,
       Date.now(),
+      vapid,
     );
     return Response.json({ ok: true, devices: this.deviceCount() });
   }
