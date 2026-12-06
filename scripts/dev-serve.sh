@@ -11,6 +11,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export BUN_INSTALL_CACHE_DIR="${BUN_INSTALL_CACHE_DIR:-/tmp/bun-cache}"
 
+# A restart wipes ~/.ssh and .git/config (they are not on this volume), which
+# has broken pushing twice. Put them back before anything else.
+./scripts/git-setup.sh >/dev/null 2>&1 || true
+
 deps="$HOME/.mess-deps"
 
 # A real directory here (rather than our symlink) means something ran an
