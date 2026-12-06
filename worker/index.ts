@@ -9,12 +9,31 @@
  * here, which is why `run_worker_first` in wrangler.jsonc lists just those.
  */
 import { DEFAULT_SETTINGS, type DayLog, type Expense, type MealKey, type Settings } from "../src/lib/types";
-import { applyOps, emptyRegister, type RegisterData, type SyncEnvelope, type SyncOp } from "../src/lib/sync-protocol";
+import {
+  applyOps,
+  emptyRegister,
+  type RegisterData,
+  type SyncEnvelope,
+  type SyncOp,
+} from "../src/lib/sync-protocol";
+import { cleanReminders, dueReminder, hasMeals, reminderMessage } from "../src/lib/reminders";
+import { generateVapidJwk, sendPush, vitePublicKey, type PushSubscriptionRecord } from "./push";
 
 export interface Env {
   HALL: DurableObjectNamespace;
   ASSETS: Fetcher;
+  /** VAPID private key for Web Push, set as a Worker secret. */
+  VAPID_PRIVATE_KEY?: string;
+  /** Contact address push services can use, e.g. mailto:you@example.com. */
+  VAPID_SUBJECT?: string;
+  /** Optional: when set, /push/tick requires this value in x-mess-cron. */
+  CRON_SECRET?: string;
 }
+
+/** Fallback when VAPID_SUBJECT is unset (push services require a contact). */
+const DEFAULT_VAPID_SUBJECT = "mailto:admin@example.com";
+/** The cron runs every 15 minutes; a reminder is due within this window. */
+const REMINDER_WINDOW_MINUTES = 15;
 
 const MEAL_KEYS: MealKey[] = ["breakfast", "lunch", "hitea", "dinner"];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -108,7 +127,7 @@ function cleanData(raw: unknown): RegisterData | null {
       if (expense) expenses.push(expense);
     }
   }
-  return { settings, logs, expenses };
+  return { settings, reminders: cleanReminders(source.reminders), logs, expenses };
 }
 
 /** Validates one op from the wire; null means "drop it, do not store it". */
@@ -125,6 +144,8 @@ function cleanOp(raw: unknown): SyncOp | null {
       const settings = cleanSettings(row.settings);
       return settings ? { t: "settings", settings } : null;
     }
+    case "reminders":
+      return { t: "reminders", reminders: cleanReminders(row.reminders) };
     case "expense-add": {
       const expense = cleanExpense(row.expense);
       return expense ? { t: "expense-add", expense } : null;
@@ -144,12 +165,14 @@ function cleanOp(raw: unknown): SyncOp | null {
 
 export class Hall {
   private sql: SqlStorage;
+  private env: Env;
   private clients = new Set<WebSocket>();
   private cache: RegisterData | null = null;
   private cachedSeq = 0;
 
-  constructor(state: DurableObjectState, _env: Env) {
+  constructor(state: DurableObjectState, env: Env) {
     this.sql = state.storage.sql;
+    this.env = env;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS ops (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       op TEXT NOT NULL
@@ -158,6 +181,26 @@ export class Hall {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS seen (
       id TEXT PRIMARY KEY,
       seq INTEGER NOT NULL
+    )`);
+    // Push subscriptions: one row per phone that enabled reminders.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS devices (
+      endpoint TEXT PRIMARY KEY,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    )`);
+    // A reminder that has already gone out, so a later tick never repeats it.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS sent_reminders (
+      date TEXT NOT NULL,
+      slot TEXT NOT NULL,
+      PRIMARY KEY (date, slot)
+    )`);
+    // Small key/value store. Holds the VAPID keypair, generated once so push
+    // works without the owner pasting a secret anywhere.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS config (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
     )`);
     state.blockConcurrencyWhile(async () => {
       await this.warm();
@@ -217,6 +260,13 @@ export class Hall {
       await this.warm();
       return Response.json({ data: this.data, seq: this.cachedSeq });
     }
+
+    if (url.pathname.endsWith("/push/tick")) return this.handleTick(request);
+    if (url.pathname.endsWith("/push/key")) return this.handleKey();
+    if (url.pathname.endsWith("/push/subscribe")) return this.handleSubscribe(request);
+    if (url.pathname.endsWith("/push/unsubscribe")) return this.handleUnsubscribe(request);
+    if (url.pathname.endsWith("/push/status")) return this.handleStatus();
+    if (url.pathname.endsWith("/push/test")) return this.handleTestPush(request);
 
     return new Response("Not found", { status: 404 });
   }
@@ -299,6 +349,236 @@ export class Hall {
     return accepted;
   }
 
+
+  /* ---------------- Web Push ---------------- */
+
+  /**
+   * The push signing key. A secret in the environment wins (useful for a
+   * planned rotation), otherwise one is generated on first use and stored in
+   * this object's SQLite so it survives restarts and redeploys.
+   */
+  private vapid(): { key: string; subject: string } | null {
+    const subject = this.env.VAPID_SUBJECT || DEFAULT_VAPID_SUBJECT;
+    if (this.env.VAPID_PRIVATE_KEY) return { key: this.env.VAPID_PRIVATE_KEY, subject };
+    const stored = this.sql.exec("SELECT value FROM config WHERE key = 'vapid'").toArray()[0];
+    if (stored) return { key: String(stored.value), subject };
+    return null;
+  }
+
+  /** Creates the keypair the first time it is needed. */
+  private async ensureVapid(): Promise<{ key: string; subject: string }> {
+    const existing = this.vapid();
+    if (existing) return existing;
+    const generated = await generateVapidJwk();
+    this.sql.exec("INSERT OR REPLACE INTO config (key, value) VALUES ('vapid', ?)", generated);
+    return { key: generated, subject: this.env.VAPID_SUBJECT || DEFAULT_VAPID_SUBJECT };
+  }
+
+  /** Public half of the VAPID key, needed by PushManager.subscribe(). */
+  private async handleKey(): Promise<Response> {
+    const config = await this.ensureVapid();
+    if (!config) return Response.json({ ready: false, key: null }, { headers: { "Cache-Control": "no-store" } });
+    try {
+      return Response.json(
+        { ready: true, key: await vitePublicKey(config.key) },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    } catch {
+      // A malformed secret is a configuration error, not a client error.
+      return Response.json({ ready: false, key: null }, { headers: { "Cache-Control": "no-store" } });
+    }
+  }
+
+  private deviceCount(): number {
+    return Number(this.sql.exec("SELECT COUNT(*) AS n FROM devices").toArray()[0]?.n ?? 0);
+  }
+
+  private async handleStatus(): Promise<Response> {
+    await this.warm();
+    return Response.json(
+      {
+        configured: true,
+        devices: this.deviceCount(),
+        reminders: this.data.reminders,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  /** Registers (or refreshes) this phone's push subscription. */
+  private async handleSubscribe(request: Request): Promise<Response> {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    const config = await this.ensureVapid();
+    if (!config) return Response.json({ error: "Push is not available." }, { status: 503 });
+    let body: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown }; label?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const endpoint = typeof body.endpoint === "string" ? body.endpoint : "";
+    const p256dh = typeof body.keys?.p256dh === "string" ? body.keys.p256dh : "";
+    const auth = typeof body.keys?.auth === "string" ? body.keys.auth : "";
+    if (!/^https:\/\//.test(endpoint) || endpoint.length > 1024 || !p256dh || !auth) {
+      return Response.json({ error: "Invalid subscription" }, { status: 400 });
+    }
+    const label = typeof body.label === "string" ? body.label.slice(0, 80) : "";
+    this.sql.exec(
+      `INSERT INTO devices (endpoint, p256dh, auth, label, created_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label`,
+      endpoint,
+      p256dh,
+      auth,
+      label,
+      Date.now(),
+    );
+    return Response.json({ ok: true, devices: this.deviceCount() });
+  }
+
+  private async handleUnsubscribe(request: Request): Promise<Response> {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    let body: { endpoint?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const endpoint = typeof body.endpoint === "string" ? body.endpoint : "";
+    if (endpoint) this.sql.exec("DELETE FROM devices WHERE endpoint = ?", endpoint);
+    return Response.json({ ok: true, devices: this.deviceCount() });
+  }
+
+  /** Sends a notification right now, so the setup can be verified at once. */
+  private async handleTestPush(request: Request): Promise<Response> {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    const config = await this.ensureVapid();
+    let body: { endpoint?: unknown } = {};
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      /* an empty body means "send to every device" */
+    }
+
+    // A public endpoint must not become a way to buzz someone's phone on
+    // repeat, so a test is allowed at most once every 20 seconds.
+    const last = Number(
+      this.sql.exec("SELECT value FROM config WHERE key = 'last_test'").toArray()[0]?.value ?? 0,
+    );
+    if (Date.now() - last < 20_000) {
+      return Response.json({ ok: false, sent: 0, error: "Just sent one — try again in a moment." }, { status: 429 });
+    }
+    this.sql.exec("INSERT OR REPLACE INTO config (key, value) VALUES ('last_test', ?)", String(Date.now()));
+
+    const systems = this.loadDevices(typeof body.endpoint === "string" ? body.endpoint : undefined);
+    if (systems.length === 0) return Response.json({ ok: false, sent: 0, error: "No device subscribed yet." });
+    const result = await this.deliver(
+      systems,
+      {
+        title: "Reminders are working 🎉",
+        body: "This is how your twice-daily meal-fix reminder will arrive, even with the screen off.",
+        url: "/?page=meals",
+        tag: "mess-test",
+      },
+      config,
+    );
+    return Response.json({ ok: result.sent > 0, ...result });
+  }
+
+  private loadDevices(only?: string): PushSubscriptionRecord[] {
+    const rows = only
+      ? this.sql.exec("SELECT endpoint, p256dh, auth FROM devices WHERE endpoint = ?", only).toArray()
+      : this.sql.exec("SELECT endpoint, p256dh, auth FROM devices").toArray();
+    return rows.map((row) => ({
+      endpoint: String(row.endpoint),
+      p256dh: String(row.p256dh),
+      auth: String(row.auth),
+    }));
+  }
+
+  /** Pushes to every phone, pruning subscriptions the push service rejected. */
+  private async deliver(
+    systems: PushSubscriptionRecord[],
+    message: { title: string; body: string; url?: string; tag?: string },
+    config: { key: string; subject: string },
+  ): Promise<{ sent: number; failed: number; gone: number }> {
+    let sent = 0;
+    let failed = 0;
+    let gone = 0;
+    for (const system of systems) {
+      const result = await sendPush(system, message, config.key, config.subject);
+      if (result === "sent") sent += 1;
+      else if (result === "gone") {
+        gone += 1;
+        this.sql.exec("DELETE FROM devices WHERE endpoint = ?", system.endpoint);
+      } else failed += 1;
+    }
+    return { sent, failed, gone };
+  }
+
+  /**
+   * HTTP entry point for the cron. Durable Object methods are only callable
+   * over RPC by extending the `DurableObject` base class, so the scheduled
+   * handler talks to this object the same way every other caller does: fetch.
+   *
+   * Safe to expose: it only fires inside the 15-minute due window, only when
+   * reminders are on, and at most once per slot per day (see sendDueReminder).
+   */
+  private async handleTick(request: Request): Promise<Response> {
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    const secret = this.env.CRON_SECRET;
+    if (secret && request.headers.get("x-mess-cron") !== secret) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    return Response.json(await this.sendDueReminder(), { headers: { "Cache-Control": "no-store" } });
+  }
+
+  /**
+   * Called by the Worker's cron. Sends at most one reminder per slot per day,
+   * and only when the whole day is still unlogged (or the evening check finds
+   * no meals at all).
+   */
+  async sendDueReminder(): Promise<{ sent: number; slot?: string; date?: string; reason?: string }> {
+    await this.warm();
+    const config = await this.ensureVapid();
+    const reminders = this.data.reminders;
+    if (!reminders.enabled) return { sent: 0, reason: "disabled" };
+    const due = dueReminder(new Date(), reminders, REMINDER_WINDOW_MINUTES);
+    if (!due) return { sent: 0, reason: "not-due" };
+
+    const already = this.sql
+      .exec("SELECT date FROM sent_reminders WHERE date = ? AND slot = ?", due.dateKey, due.slot)
+      .toArray();
+    if (already.length > 0) return { sent: 0, reason: "already-sent" };
+
+    const log = this.data.logs[due.dateKey];
+    // Morning: quiet if the day is already filled in. Evening: quiet once any
+    // meal is logged. A vacation day never needs a nudge.
+    if (log?.status === "vacation") return { sent: 0, reason: "vacation" };
+    if (due.slot === "morning" && log && hasMeals(log)) return { sent: 0, reason: "already-logged" };
+    if (due.slot === "evening" && log && hasMeals(log)) return { sent: 0, reason: "already-logged" };
+
+    const systems = this.loadDevices();
+    if (systems.length === 0) return { sent: 0, reason: "no-devices" };
+
+    const message = reminderMessage(due.slot, due.dateKey, log, this.data.settings.clientName);
+    const result = await this.deliver(systems, message, config);
+
+    // Mark the slot when something was delivered, or when every subscription
+    // turned out to be dead (nothing left to tell). A transient failure is NOT
+    // marked, so the next tick inside the same window retries instead of
+    // silently losing that reminder for the day.
+    const deadOnly = result.sent === 0 && result.gone === systems.length;
+    if (result.sent > 0 || deadOnly) {
+      this.sql.exec("INSERT OR REPLACE INTO sent_reminders (date, slot) VALUES (?, ?)", due.dateKey, due.slot);
+    }
+    return {
+      sent: result.sent,
+      slot: due.slot,
+      date: due.dateKey,
+      ...(result.sent === 0 && !deadOnly ? { reason: "delivery-failed" } : {}),
+    };
+  }
+
   private async handleOps(request: Request): Promise<Response> {
     if (request.method === "GET") {
       await this.warm();
@@ -332,5 +612,20 @@ export default {
       return env.HALL.get(id).fetch(request);
     }
     return env.ASSETS.fetch(request);
+  },
+
+  /**
+   * Cron trigger (see wrangler.jsonc). This is what makes reminders work with
+   * the phone locked: Cloudflare runs the clock, then pushes to the devices.
+   */
+  async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
+    const id = env.HALL.idFromName("shared");
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (env.CRON_SECRET) headers["x-mess-cron"] = env.CRON_SECRET;
+    const response = await env.HALL.get(id).fetch(
+      new Request("https://hall.internal/push/tick", { method: "POST", headers }),
+    );
+    const result = await response.json();
+    console.log("reminder tick", JSON.stringify(result));
   },
 } satisfies ExportedHandler<Env>;

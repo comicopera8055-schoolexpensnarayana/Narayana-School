@@ -50,6 +50,8 @@ export interface Expense {
 
 export interface AppData {
   settings: Settings;
+  /** Twice-daily logging reminders (shared across devices). */
+  reminders: ReminderSettings;
   logs: Record<string, DayLog>;
   expenses: Expense[];
 }
@@ -78,6 +80,25 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultStudents: 135,
   rates: { breakfast: 30, lunch: 55, hitea: 20, dinner: 55 },
   gstPercent: 0,
+};
+
+/** Twice-daily logging reminders. Lives here so AppData and the sync protocol
+ * share one shape without importing the reminder engine. */
+export interface ReminderSettings {
+  enabled: boolean;
+  /** Local wall-clock time for the first reminder, 24h "HH:MM". */
+  morning: string;
+  /** Local wall-clock time for the second reminder. */
+  evening: string;
+  /** IANA zone the times above refer to. */
+  timeZone: string;
+}
+
+export const DEFAULT_REMINDERS: ReminderSettings = {
+  enabled: false,
+  morning: "09:30",
+  evening: "20:30",
+  timeZone: "Asia/Kolkata",
 };
 
 export const STORAGE_KEY = "mess_tracker_v2";

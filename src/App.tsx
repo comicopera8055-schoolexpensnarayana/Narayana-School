@@ -27,6 +27,7 @@ import {
   randomId,
 } from "./lib/mess";
 import { emptyData, loadData, parseImport, saveData } from "./lib/storage";
+import { DEFAULT_REMINDERS } from "./lib/types";
 import { SyncEngine, type SyncStatus } from "./lib/sync";
 import type { SyncOp } from "./lib/sync-protocol";
 import { Modal, Segmented, Toast, type ToastMessage } from "./components/ui";
@@ -52,6 +53,7 @@ import Billing from "./components/Billing";
 import { BillSheet, PnlSheet } from "./components/print";
 import { InstallBanner, UpdateBanner } from "./components/Install";
 import SyncBanner from "./components/SyncBanner";
+import RemindersCard from "./components/RemindersCard";
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -121,6 +123,24 @@ export default function App() {
     },
     [applyLocal, syncEngine],
   );
+
+  /* ---------------- notification taps ---------------- */
+  // A tapped reminder focuses the app and asks it to open the right page; the
+  // window may already be showing another tab, so this is a message, not a URL.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type !== "notification-click") return;
+      const target = new URL(String(event.data.url ?? "/"), window.location.href);
+      const requested = target.searchParams.get("page");
+      if (requested && NAV.some((item) => item.page === requested)) {
+        setPage(requested as Page);
+        window.scrollTo(0, 0);
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
 
   /* ---------------- live sync ---------------- */
   useEffect(() => {
@@ -371,8 +391,12 @@ export default function App() {
   /** Whole-register changes are one op, so other devices switch in one step. */
   const replaceRegister = useCallback(
     (next: AppData, options: { keepSettings?: boolean } = {}) => {
+      const current = dataRef.current;
       const payload = {
-        settings: options.keepSettings ? dataRef.current.settings : next.settings,
+        settings: options.keepSettings ? current.settings : next.settings,
+        // Reminders belong to the device owner, not to a backup file, so a
+        // restore or a sample month never silently switches them off/on.
+        reminders: next.reminders ?? current.reminders,
         logs: next.logs,
         expenses: next.expenses,
       };
@@ -862,6 +886,14 @@ export default function App() {
           setSettingsOpen(false);
           notify("Settings saved");
         }}
+        notify={notify}
+        onSaveReminders={(reminders) => {
+          commit((current) => ({
+            data: { ...current, reminders },
+            op: { t: "reminders", reminders },
+          }));
+          notify(reminders.enabled ? "Reminders saved" : "Reminders turned off");
+        }}
         onLoadSample={loadSample}
         onReset={() => setConfirmResetOpen(true)}
         onImport={() => importInput.current?.click()}
@@ -1177,6 +1209,8 @@ function SettingsDialog({
   recovered,
   onClose,
   onSave,
+  onSaveReminders,
+  notify,
   onLoadSample,
   onReset,
   onImport,
@@ -1187,22 +1221,26 @@ function SettingsDialog({
   recovered: string | null;
   onClose: () => void;
   onSave: (settings: AppData["settings"]) => void;
+  onSaveReminders: (reminders: AppData["reminders"]) => void;
+  notify: (text: string) => void;
   onLoadSample: () => void;
   onReset: () => void;
   onImport: () => void;
   onExport: () => void;
 }) {
   const [form, setForm] = useState(data.settings);
+  const [reminders, setReminders] = useState(data.reminders ?? DEFAULT_REMINDERS);
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [section, setSection] = useState<"rates" | "data">("rates");
+  const [section, setSection] = useState<"rates" | "reminders" | "data">("rates");
 
   useEffect(() => {
     if (open) {
       setForm({ ...data.settings, rates: { ...data.settings.rates } });
+      setReminders(data.reminders ?? DEFAULT_REMINDERS);
       setErrors({});
       setSection("rates");
     }
-  }, [open, data.settings]);
+  }, [open, data.settings, data.reminders]);
 
   const rateSum = MEALS.reduce((sum, meal) => sum + (Number(form.rates[meal.key]) || 0), 0);
 
@@ -1233,7 +1271,14 @@ function SettingsDialog({
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" onClick={save}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              save();
+              onSaveReminders(reminders);
+            }}
+          >
             Save settings
           </button>
         </>
@@ -1246,10 +1291,15 @@ function SettingsDialog({
           onChange={setSection}
           options={[
             { value: "rates", label: "Rates & name" },
-            { value: "data", label: "Backup & reset" },
+            { value: "reminders", label: "Reminders" },
+            { value: "data", label: "Backup" },
           ]}
         />
       </div>
+
+      {section === "reminders" ? (
+        <RemindersCard value={reminders} onChange={setReminders} notify={notify} />
+      ) : null}
 
       {section === "rates" ? (
         <div className="space-y-4">

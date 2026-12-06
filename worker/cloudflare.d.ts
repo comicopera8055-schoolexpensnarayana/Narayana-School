@@ -55,6 +55,11 @@ interface DurableObjectNamespace {
   get(id: unknown): { fetch(request: Request): Promise<Response> };
 }
 
+interface ScheduledEvent {
+  readonly scheduledTime: number;
+  readonly cron: string;
+}
+
 /* Cloudflare lets a 101 response hand back the client end of a WebSocketPair,
  * which the standard DOM ResponseInit does not describe. */
 interface ResponseInit {
@@ -67,4 +72,5 @@ interface Fetcher {
 
 interface ExportedHandler<Env = unknown> {
   fetch(request: Request, env: Env): Promise<Response>;
+  scheduled?(event: ScheduledEvent, env: Env): Promise<void>;
 }

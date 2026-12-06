@@ -1,4 +1,5 @@
 import {
+  DEFAULT_REMINDERS,
   DEFAULT_SETTINGS,
   MEALS,
   type AppData,
@@ -323,7 +324,12 @@ export function sampleData(year: number, monthIndex: number): AppData {
       paymentMode: "UPI",
     },
   ];
-  return { settings: structuredClone(DEFAULT_SETTINGS), logs, expenses };
+  return {
+    settings: structuredClone(DEFAULT_SETTINGS),
+    reminders: structuredClone(DEFAULT_REMINDERS),
+    logs,
+    expenses,
+  };
 }
 
 /** Short unique id for expense rows, queued sync ops and this install. */

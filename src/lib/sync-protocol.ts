@@ -5,13 +5,22 @@
  * phones editing different days then never overwrite each other, and replaying
  * the same ops produces the same data everywhere.
  */
-import { DEFAULT_SETTINGS, type DayLog, type Expense, type Settings } from "./types";
+import {
+  DEFAULT_REMINDERS,
+  DEFAULT_SETTINGS,
+  type DayLog,
+  type Expense,
+  type ReminderSettings,
+  type Settings,
+} from "./types";
 
 export const SYNC_PROTOCOL = 1;
 
 /** The reduced register — what the app renders. */
 export interface RegisterData {
   settings: Settings;
+  /** Twice-daily logging reminders; shared so both phones agree. */
+  reminders: ReminderSettings;
   logs: Record<string, DayLog>;
   expenses: Expense[];
 }
@@ -20,6 +29,7 @@ export interface RegisterData {
 export type SyncOp =
   | { t: "day"; date: string; log: DayLog | null }
   | { t: "settings"; settings: Settings }
+  | { t: "reminders"; reminders: ReminderSettings }
   | { t: "expense-add"; expense: Expense }
   | { t: "expense-del"; id: string }
   | { t: "clear" }
@@ -41,14 +51,36 @@ export type ServerMessage =
   | { type: "ack"; ids: string[]; seq: number };
 
 export function emptyRegister(): RegisterData {
-  return { settings: structuredClone(DEFAULT_SETTINGS), logs: {}, expenses: [] };
+  return {
+    settings: structuredClone(DEFAULT_SETTINGS),
+    reminders: structuredClone(DEFAULT_REMINDERS),
+    logs: {},
+    expenses: [],
+  };
+}
+
+/**
+ * Older snapshots predate reminders. Filling the field here (rather than in
+ * each consumer) keeps every reducer result complete, so the Worker, the page
+ * and saved data all agree on the shape.
+ */
+export function withDefaults(data: RegisterData): RegisterData {
+  if (data.reminders) return data;
+  return { ...data, reminders: structuredClone(DEFAULT_REMINDERS) };
 }
 
 /** Reduces ops in order. Pure, so the worker and the browser agree exactly. */
 export function applyOps(data: RegisterData, ops: readonly SyncOp[]): RegisterData {
-  let next = data;
+  let next = withDefaults(data);
+  // withDefaults may already have returned a new object, so comparing with
+  // `data` is not enough to know whether logs/expenses are safe to touch.
+  // Track ownership explicitly: the input must never be mutated.
+  let ownsContainers = false;
   const copy = () => {
-    if (next === data) next = { ...data, logs: { ...data.logs }, expenses: [...data.expenses] };
+    if (!ownsContainers) {
+      next = { ...next, logs: { ...next.logs }, expenses: [...next.expenses] };
+      ownsContainers = true;
+    }
     return next;
   };
   for (const op of ops) {
@@ -61,6 +93,9 @@ export function applyOps(data: RegisterData, ops: readonly SyncOp[]): RegisterDa
       }
       case "settings":
         copy().settings = op.settings;
+        break;
+      case "reminders":
+        copy().reminders = op.reminders;
         break;
       case "expense-add": {
         const target = copy();
@@ -83,6 +118,7 @@ export function applyOps(data: RegisterData, ops: readonly SyncOp[]): RegisterDa
       case "replace": {
         const target = copy();
         target.settings = op.data.settings;
+        target.reminders = op.data.reminders ?? target.reminders;
         target.logs = { ...op.data.logs };
         target.expenses = [...op.data.expenses];
         break;

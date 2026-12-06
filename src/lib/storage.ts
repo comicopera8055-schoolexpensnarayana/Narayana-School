@@ -1,4 +1,5 @@
 import {
+  DEFAULT_REMINDERS,
   DEFAULT_SETTINGS,
   STORAGE_KEY,
   type AppData,
@@ -6,6 +7,7 @@ import {
   type Expense,
   type Settings,
 } from "./types";
+import { cleanReminders } from "./reminders";
 import { normalizeExpense, normalizeLog, normaliseSettings } from "./mess";
 
 export interface LoadResult {
@@ -19,6 +21,7 @@ export interface LoadResult {
 export function emptyData(): AppData {
   return {
     settings: structuredClone(DEFAULT_SETTINGS),
+    reminders: structuredClone(DEFAULT_REMINDERS),
     logs: {},
     expenses: [],
   };
@@ -57,6 +60,7 @@ function normalizeData(raw: unknown): { data: AppData; partial: boolean } {
   return {
     data: {
       settings: normaliseSettings(source.settings),
+      reminders: cleanReminders(source.reminders),
       logs,
       expenses,
     },
@@ -88,7 +92,12 @@ export function saveData(data: AppData): boolean {
   try {
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ settings: data.settings, logs: data.logs, expenses: data.expenses }),
+      JSON.stringify({
+        settings: data.settings,
+        reminders: data.reminders,
+        logs: data.logs,
+        expenses: data.expenses,
+      }),
     );
     return true;
   } catch {

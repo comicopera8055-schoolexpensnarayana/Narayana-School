@@ -17,6 +17,11 @@
     "bindings": [{ "name": "HALL", "class_name": "Hall" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hall"] }],
+  // Every 15 minutes. The Worker asks the hall whether a reminder is due, so
+  // reminders still arrive with the phone asleep — Cloudflare owns the clock.
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  },
   "observability": {
     "enabled": true
   }

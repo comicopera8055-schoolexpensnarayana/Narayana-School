@@ -7,7 +7,7 @@
  *
  * Bump CACHE_VERSION on release: it names the cache and triggers cleanup.
  */
-const CACHE_VERSION = "v4";
+const CACHE_VERSION = "v5";
 const CACHE_NAME = `mess-tracker-${CACHE_VERSION}`;
 
 // Everything needed for a cold, offline start. Fonts and hashed bundles are
@@ -149,6 +149,52 @@ self.addEventListener("fetch", (event) => {
       } catch {
         return new Response("Offline", { status: 503, statusText: "Offline" });
       }
+    })(),
+  );
+});
+
+/* ---------------- push notifications ---------------- */
+
+/* A push arrives from the server even when the app is closed, so this handler
+ * is what draws the notification on a locked phone. `showNotification` must be
+ * called for every push, otherwise Chrome shows a generic "site updated"
+ * notice instead. */
+self.addEventListener("push", (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    payload = { title: "Mess Tracker", body: event.data ? event.data.text() : "Time to log today’s meals." };
+  }
+  const title = typeof payload.title === "string" && payload.title ? payload.title : "Mess Tracker";
+  const options = {
+    body: typeof payload.body === "string" ? payload.body : "Time to log today’s meals.",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/favicon-32.png",
+    tag: typeof payload.tag === "string" ? payload.tag : "mess-reminder",
+    // One reminder per slot: a newer push replaces the older, unnotified one.
+    renotify: true,
+    requireInteraction: false,
+    data: { url: typeof payload.url === "string" ? payload.url : "/" },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+/* Tapping the notification focuses the open app, or opens the right page. */
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url || "/", self.location.origin).href;
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of windows) {
+        if (client.url.startsWith(self.location.origin)) {
+          await client.focus();
+          client.postMessage({ type: "notification-click", url: target });
+          return;
+        }
+      }
+      await self.clients.openWindow(target);
     })(),
   );
 });
