@@ -17,7 +17,13 @@ import {
   type SyncOp,
 } from "../src/lib/sync-protocol";
 import { cleanReminders, dueReminder, hasMeals, reminderMessage } from "../src/lib/reminders";
-import { generateVapidJwk, sendPush, vitePublicKey, type PushSubscriptionRecord } from "./push";
+import {
+  generateVapidJwk,
+  pushTrace,
+  sendPush,
+  vitePublicKey,
+  type PushSubscriptionRecord,
+} from "./push";
 
 export interface Env {
   HALL: DurableObjectNamespace;
@@ -262,6 +268,7 @@ export class Hall {
     }
 
     if (url.pathname.endsWith("/push/tick")) return this.handleTick(request);
+    if (url.pathname.endsWith("/push/diagnostics")) return this.handleDiagnostics();
     if (url.pathname.endsWith("/push/key")) return this.handleKey();
     if (url.pathname.endsWith("/push/subscribe")) return this.handleSubscribe(request);
     if (url.pathname.endsWith("/push/unsubscribe")) return this.handleUnsubscribe(request);
@@ -387,6 +394,53 @@ export class Hall {
       // A malformed secret is a configuration error, not a client error.
       return Response.json({ ready: false, key: null }, { headers: { "Cache-Control": "no-store" } });
     }
+  }
+
+  /**
+   * Read-only view of what the push services have been saying. Deliberately
+   * hides endpoints and keys: it is public, and a subscription endpoint is a
+   * capability that must not leak.
+   */
+  private async handleDiagnostics(): Promise<Response> {
+    await this.warm();
+    const devices = this.sql
+      .exec("SELECT endpoint, label, created_at FROM devices ORDER BY created_at")
+      .toArray()
+      .map((row) => {
+        let host = "invalid";
+        try {
+          host = new URL(String(row.endpoint)).host;
+        } catch {
+          /* keep "invalid" */
+        }
+        return {
+          host,
+          label: String(row.label ?? ""),
+          added: new Date(Number(row.created_at)).toISOString(),
+        };
+      });
+    const sent = this.sql.exec("SELECT date, slot FROM sent_reminders ORDER BY date DESC, slot").toArray();
+    const key = this.sql.exec("SELECT value FROM config WHERE key = 'vapid'").toArray()[0];
+    const keyInfo = key
+      ? await (async () => {
+          try {
+            const jwk = JSON.parse(String(key.value)) as JsonWebKey;
+            return { derivedPublicKey: (await vitePublicKey(String(key.value))).slice(0, 12) + "…", x: jwk.x };
+          } catch {
+            return { error: "stored key is unreadable" };
+          }
+        })()
+      : null;
+    return Response.json(
+      {
+        devices,
+        reminders: this.data.reminders,
+        sentMarks: sent.map((row) => `${row.date} ${row.slot}`),
+        key: keyInfo,
+        trace: pushTrace.slice(-20),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   private deviceCount(): number {
@@ -544,6 +598,7 @@ export class Hall {
     if (!reminders.enabled) return { sent: 0, reason: "disabled" };
     const due = dueReminder(new Date(), reminders, REMINDER_WINDOW_MINUTES);
     if (!due) return { sent: 0, reason: "not-due" };
+    console.log("reminder due", due.slot, due.dateKey);
 
     const already = this.sql
       .exec("SELECT date FROM sent_reminders WHERE date = ? AND slot = ?", due.dateKey, due.slot)

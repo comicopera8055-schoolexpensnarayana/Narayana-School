@@ -161,6 +161,14 @@ export interface PushMessage {
   tag?: string;
 }
 
+/** Survives compaction so Console shows exactly what the push service said. */
+export const pushTrace: string[] = [];
+export function trace(line: string): void {
+  pushTrace.push(line);
+  if (pushTrace.length > 40) pushTrace.shift();
+  console.log("push", line);
+}
+
 /**
  * Delivers one notification. Returns "gone" when the push service says the
  * subscription no longer exists, so the caller can prune it.
@@ -189,12 +197,18 @@ export async function sendPush(
       },
       body: bytes(body),
     });
+    const host = new URL(subscription.endpoint).host;
+    // 201 "Created" means the push service queued it. That is NOT the same as
+    // the phone showing it: Apple answers 201 even for a subscription that was
+    // never really usable, which is how a reminder can vanish silently.
+    const received = response.headers.get("location") ?? "";
+    trace(`${response.status} from ${host}${received ? ` (received: ${received})` : ""}`);
     if (response.status === 404 || response.status === 410) return "gone";
     if (response.status >= 200 && response.status < 300) return "sent";
-    console.warn("push rejected", response.status, (await response.text()).slice(0, 200));
+    trace(`rejected ${response.status}: ${(await response.text()).slice(0, 300)}`);
     return "failed";
   } catch (error) {
-    console.warn("push failed", String(error));
+    trace(`error: ${String(error).slice(0, 200)}`);
     return "failed";
   }
 }
