@@ -8,6 +8,8 @@
  * iOS specifics: push only exists for a home-screen installed app (16.4+), so
  * the UI explains that instead of pretending it works in a Safari tab.
  */
+import { store } from "./safe-storage";
+import { swContainer } from "./sw";
 
 export type PushSupport =
   | "ready"
@@ -28,7 +30,7 @@ const SUBSCRIBED_KEY = "mess_tracker_push_subscribed";
 
 export function readSubscribedFlag(): boolean {
   try {
-    return localStorage.getItem(SUBSCRIBED_KEY) === "1";
+    return store.getItem(SUBSCRIBED_KEY) === "1";
   } catch {
     return false;
   }
@@ -36,8 +38,8 @@ export function readSubscribedFlag(): boolean {
 
 function writeSubscribedFlag(value: boolean) {
   try {
-    if (value) localStorage.setItem(SUBSCRIBED_KEY, "1");
-    else localStorage.removeItem(SUBSCRIBED_KEY);
+    if (value) store.setItem(SUBSCRIBED_KEY, "1");
+    else store.removeItem(SUBSCRIBED_KEY);
   } catch {
     /* storage blocked: the server copy is still authoritative */
   }
@@ -93,7 +95,11 @@ async function serverPublicKey(): Promise<{ key: string | null; ready: boolean }
 }
 
 async function registration(): Promise<ServiceWorkerRegistration> {
-  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  const container = swContainer();
+  // A sandboxed frame has no service worker; the caller reports that rather
+  // than letting a SecurityError escape.
+  if (!container) throw new Error("Service workers are unavailable in this context");
+  const reg = await container.register("/sw.js", { scope: "/" });
   /* Push is handled by the service worker, and a worker installed before this
    * feature existed has no "push" handler: the push service still answers 201
    * but the phone silently shows nothing. A waiting worker is newer, so let it
@@ -103,7 +109,7 @@ async function registration(): Promise<ServiceWorkerRegistration> {
     reg.waiting.postMessage("SKIP_WAITING");
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 3000);
-      navigator.serviceWorker.addEventListener(
+      container.addEventListener(
         "controllerchange",
         () => {
           clearTimeout(timer);
@@ -115,14 +121,15 @@ async function registration(): Promise<ServiceWorkerRegistration> {
   }
   // ready resolves once an active worker controls the page, which is what
   // pushManager needs.
-  return navigator.serviceWorker.ready;
+  return container.ready;
 }
 
 /** Asks the service worker which cache/engine version it is running. */
 export async function workerVersion(): Promise<string | null> {
   try {
-    if (!("serviceWorker" in navigator)) return null;
-    const reg = await navigator.serviceWorker.getRegistration();
+    const container = swContainer();
+    if (!container) return null;
+    const reg = await container.getRegistration();
     const worker = reg?.active;
     if (!worker) return null;
     return await new Promise((resolve) => {
@@ -146,7 +153,7 @@ export async function workerVersion(): Promise<string | null> {
  */
 export async function shownOnThisPhone(tagPrefix = "mess-"): Promise<number> {
   try {
-    const reg = await navigator.serviceWorker.getRegistration();
+    const reg = await swContainer()?.getRegistration();
     if (!reg?.getNotifications) return -1;
     const list = await reg.getNotifications();
     return list.filter((item) => (item.tag || "").startsWith(tagPrefix)).length;
@@ -235,7 +242,7 @@ export async function enablePush(): Promise<{ ok: boolean; message: string }> {
 /** Removes the subscription both here and on the server. */
 export async function disablePush(): Promise<{ ok: boolean; message: string }> {
   try {
-    const reg = await navigator.serviceWorker.getRegistration();
+    const reg = await swContainer()?.getRegistration();
     const subscription = await reg?.pushManager.getSubscription();
     if (subscription) {
       const endpoint = subscription.endpoint;
@@ -257,7 +264,7 @@ export async function disablePush(): Promise<{ ok: boolean; message: string }> {
 /** True when this device currently holds a live subscription. */
 export async function isSubscribed(): Promise<boolean> {
   try {
-    const reg = await navigator.serviceWorker.getRegistration();
+    const reg = await swContainer()?.getRegistration();
     const subscription = await reg?.pushManager.getSubscription();
     return Boolean(subscription) && readSubscribedFlag();
   } catch {
@@ -268,7 +275,7 @@ export async function isSubscribed(): Promise<boolean> {
 /** Sends one test notification through the server. */
 export async function sendTestPush(): Promise<{ ok: boolean; message: string }> {
   try {
-    const reg = await navigator.serviceWorker.getRegistration();
+    const reg = await swContainer()?.getRegistration();
     const subscription = await reg?.pushManager.getSubscription();
     if (!subscription) return { ok: false, message: "Allow notifications on this device first." };
     const response = await fetch("/api/sync/push/test", {
@@ -297,7 +304,7 @@ export async function sendTestPush(): Promise<{ ok: boolean; message: string }> 
 export async function refreshPushIfNeeded(): Promise<"ok" | "repaired" | "skipped"> {
   try {
     if (detectSupport() !== "ready") return "skipped";
-    const reg = await navigator.serviceWorker.getRegistration();
+    const reg = await swContainer()?.getRegistration();
     if (!reg) return "skipped";
     const subscription = await reg.pushManager.getSubscription();
     if (!subscription) return "skipped";

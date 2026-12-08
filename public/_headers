@@ -1,8 +1,12 @@
 # Cloudflare Worker response headers.
 
 # Fingerprinted bundles and icons never change, so cache them for a year.
+# Allow-Origin is needed because the workspace preview embeds the app in a
+# sandboxed frame, which gives the page an opaque ("null") origin: without this
+# the browser refuses to load the script and stylesheet and the frame is blank.
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+  Access-Control-Allow-Origin: *
 
 /icons/*
   Cache-Control: public, max-age=604800
@@ -26,5 +30,10 @@
   Cache-Control: public, max-age=0, must-revalidate
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-  X-Frame-Options: SAMEORIGIN
+  # Framing is restricted by CSP rather than X-Frame-Options: the workspace
+  # preview panel embeds the app in a cross-origin frame under *.freecode.build,
+  # and X-Frame-Options cannot express an allow-list, so it refused the frame and
+  # the preview stayed blank. frame-ancestors keeps the clickjacking protection
+  # for every other site while permitting Freecode's own hosts.
+  Content-Security-Policy: frame-ancestors 'self' https://*.freecode.build https://*.freecode.page https://freecode.sh https://*.freecode.sh http://*.freecode.build http://*.freecode.page http://localhost:* http://127.0.0.1:*
   Permissions-Policy: geolocation=(), microphone=(), camera=(), payment=()

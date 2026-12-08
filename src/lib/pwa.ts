@@ -4,6 +4,8 @@
  * service workers or the beforeinstallprompt event (Safari), every function
  * here is a no-op and the UI falls back to written instructions.
  */
+import { store } from "./safe-storage";
+import { swContainer } from "./sw";
 
 export interface InstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -58,7 +60,7 @@ const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.
 /** Set once the app has been installed, so a browser tab stops offering it. */
 function readInstalledFlag(): boolean {
   try {
-    return localStorage.getItem("mess_tracker_installed") === "1";
+    return store.getItem("mess_tracker_installed") === "1";
   } catch {
     return false;
   }
@@ -82,7 +84,7 @@ export function initPwa() {
     state.needsManualInstall = false;
     // Mark the device as installed so the banner never returns in a browser tab.
     try {
-      localStorage.setItem("mess_tracker_installed", "1");
+      store.setItem("mess_tracker_installed", "1");
     } catch {
       /* storage blocked: session-only */
     }
@@ -94,24 +96,25 @@ export function initPwa() {
     emit();
   });
 
-  if (!("serviceWorker" in navigator)) return;
+  const container = swContainer();
+  if (!container) return;
 
-  const hadController = Boolean(navigator.serviceWorker.controller);
+  const hadController = Boolean(container.controller);
 
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
+  container.addEventListener("controllerchange", () => {
     // A new worker took over. Reload once so the page runs the new build;
     // skip the very first install, where there was no controller before.
     if (hadController) window.location.reload();
   });
 
   window.addEventListener("load", () => {
-    navigator.serviceWorker
+    container
       .register("/sw.js", { scope: "/" })
       .then((registration) => {
         const track = (worker: ServiceWorker | null) => {
           if (!worker) return;
           worker.addEventListener("statechange", () => {
-            if (worker.state === "installed" && navigator.serviceWorker.controller) {
+            if (worker.state === "installed" && container.controller) {
               state.updateReady = true;
               emit();
             }
@@ -131,9 +134,12 @@ export function initPwa() {
 
 /** Applies a waiting service worker; the page reloads via controllerchange. */
 export function applyUpdate() {
-  navigator.serviceWorker?.getRegistration().then((registration) => {
-    registration?.waiting?.postMessage("SKIP_WAITING");
-  });
+  swContainer()
+    ?.getRegistration()
+    .then((registration) => {
+      registration?.waiting?.postMessage("SKIP_WAITING");
+    })
+    .catch(() => {});
 }
 
 /** Shows the native install prompt where supported. Resolves to true if accepted. */

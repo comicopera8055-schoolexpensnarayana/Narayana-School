@@ -8,6 +8,7 @@ import {
   type Settings,
 } from "./types";
 import { cleanReminders } from "./reminders";
+import { store } from "./safe-storage";
 import { normalizeExpense, normalizeLog, normaliseSettings } from "./mess";
 
 export interface LoadResult {
@@ -71,7 +72,7 @@ function normalizeData(raw: unknown): { data: AppData; partial: boolean } {
 export function loadData(): LoadResult {
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(STORAGE_KEY);
+    raw = store.getItem(STORAGE_KEY);
   } catch {
     return { data: emptyData(), isNew: true, recoveryBackup: null };
   }
@@ -90,7 +91,7 @@ export function loadData(): LoadResult {
 /** Returns false when the browser rejected the write (quota, private mode). */
 export function saveData(data: AppData): boolean {
   try {
-    localStorage.setItem(
+    store.setItem(
       STORAGE_KEY,
       JSON.stringify({
         settings: data.settings,

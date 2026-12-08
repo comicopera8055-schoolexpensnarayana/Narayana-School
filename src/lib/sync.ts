@@ -19,6 +19,7 @@ import {
   type SyncOp,
 } from "./sync-protocol";
 import { randomId } from "./mess";
+import { store } from "./safe-storage";
 
 export type SyncState = "connecting" | "live" | "offline" | "error";
 
@@ -270,7 +271,7 @@ export class SyncEngine {
     const pending = this.outbox.map((entry) => entry.op);
     let seeded = false;
     try {
-      seeded = localStorage.getItem(SEEDED_KEY) === "1";
+      seeded = store.getItem(SEEDED_KEY) === "1";
     } catch {
       /* private mode: treat as already seeded */
     }
@@ -281,7 +282,7 @@ export class SyncEngine {
 
     if (!seeded) {
       try {
-        localStorage.setItem(SEEDED_KEY, "1");
+        store.setItem(SEEDED_KEY, "1");
       } catch {
         /* ignore */
       }
@@ -340,7 +341,7 @@ export class SyncEngine {
 
   private readOutbox(): SyncEnvelope[] {
     try {
-      const raw = localStorage.getItem(OUTBOX_KEY);
+      const raw = store.getItem(OUTBOX_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) return [];
@@ -355,8 +356,8 @@ export class SyncEngine {
 
   private writeOutbox(): void {
     try {
-      if (this.outbox.length === 0) localStorage.removeItem(OUTBOX_KEY);
-      else localStorage.setItem(OUTBOX_KEY, JSON.stringify(this.outbox));
+      if (this.outbox.length === 0) store.removeItem(OUTBOX_KEY);
+      else store.setItem(OUTBOX_KEY, JSON.stringify(this.outbox));
     } catch {
       /* quota: keep in memory and keep trying */
     }
@@ -367,10 +368,10 @@ export class SyncEngine {
 function clientId(): string {
   const key = "mess_tracker_client_id";
   try {
-    const existing = localStorage.getItem(key);
+    const existing = store.getItem(key);
     if (existing) return existing;
     const created = randomId("dev");
-    localStorage.setItem(key, created);
+    store.setItem(key, created);
     return created;
   } catch {
     return "unknown";

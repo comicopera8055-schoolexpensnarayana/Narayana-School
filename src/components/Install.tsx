@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { applyUpdate, promptInstall, subscribe, type PwaState } from "../lib/pwa";
 import { IconDownload, IconUpload } from "./icons";
+import { store } from "../lib/safe-storage";
 
 /* Install + update surfaces.
  *
@@ -14,7 +15,7 @@ const DISMISS_DAYS = 21;
 
 function recentlyDismissed(): boolean {
   try {
-    const raw = localStorage.getItem(DISMISS_KEY);
+    const raw = store.getItem(DISMISS_KEY);
     if (!raw) return false;
     return Date.now() - Number(raw) < DISMISS_DAYS * 86_400_000;
   } catch {
@@ -41,7 +42,7 @@ export function InstallBanner() {
 
   const dismiss = () => {
     try {
-      localStorage.setItem(DISMISS_KEY, String(Date.now()));
+      store.setItem(DISMISS_KEY, String(Date.now()));
     } catch {
       /* private mode: dismiss for this session only */
     }

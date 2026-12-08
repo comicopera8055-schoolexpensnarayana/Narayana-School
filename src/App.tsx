@@ -30,6 +30,7 @@ import { emptyData, loadData, parseImport, saveData } from "./lib/storage";
 import { DEFAULT_REMINDERS } from "./lib/types";
 import { refreshPushIfNeeded } from "./lib/push";
 import { downloadServiceSheetPdf } from "./lib/service-sheet-pdf";
+import { swContainer } from "./lib/sw";
 import { SyncEngine, type SyncStatus } from "./lib/sync";
 import type { SyncOp } from "./lib/sync-protocol";
 import { Modal, Segmented, Toast, type ToastMessage } from "./components/ui";
@@ -142,7 +143,8 @@ export default function App() {
   // A tapped reminder focuses the app and asks it to open the right page; the
   // window may already be showing another tab, so this is a message, not a URL.
   useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
+    const container = swContainer();
+    if (!container) return;
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type !== "notification-click") return;
       const target = new URL(String(event.data.url ?? "/"), window.location.href);
@@ -152,8 +154,8 @@ export default function App() {
         window.scrollTo(0, 0);
       }
     };
-    navigator.serviceWorker.addEventListener("message", onMessage);
-    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+    container.addEventListener("message", onMessage);
+    return () => container.removeEventListener("message", onMessage);
   }, []);
 
   /* ---------------- live sync ---------------- */
