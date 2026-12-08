@@ -120,18 +120,23 @@ async function registration(): Promise<ServiceWorkerRegistration> {
 
 /** Asks the service worker which cache/engine version it is running. */
 export async function workerVersion(): Promise<string | null> {
-  const reg = await navigator.serviceWorker.getRegistration();
-  const worker = reg?.active;
-  if (!worker) return null;
-  return new Promise((resolve) => {
-    const channel = new MessageChannel();
-    const timer = setTimeout(() => resolve(null), 1500);
-    channel.port1.onmessage = (event) => {
-      clearTimeout(timer);
-      resolve(typeof event.data?.version === "string" ? event.data.version : null);
-    };
-    worker.postMessage({ type: "version" }, [channel.port2]);
-  });
+  try {
+    if (!("serviceWorker" in navigator)) return null;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const worker = reg?.active;
+    if (!worker) return null;
+    return await new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => resolve(null), 1500);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(typeof event.data?.version === "string" ? event.data.version : null);
+      };
+      worker.postMessage({ type: "version" }, [channel.port2]);
+    });
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -230,6 +230,21 @@ export function safeFileName(name: string): string {
   return name.replace(/[^\w]+/g, "_").replace(/^_+|_+$/g, "");
 }
 
+export interface SheetPdfOptions {
+  clientName: string;
+  campusName: string;
+  year: number;
+  month: number;
+  withAmounts: boolean;
+}
+
+/** Stable, descriptive name so several campuses' files never overwrite each other. */
+export function serviceSheetFileName(options: SheetPdfOptions): string {
+  const campus = safeFileName(options.campusName || options.clientName) || "Campus";
+  const period = safeFileName(monthLabel(options.year, options.month));
+  return `Service_Sheet_${campus}_${period}_${options.withAmounts ? "with" : "without"}_amounts.pdf`;
+}
+
 export function normaliseSettings(raw: unknown): Settings {
   const source = (raw && typeof raw === "object" ? raw : {}) as Partial<Settings> & {
     rates?: Record<string, unknown>;
@@ -246,6 +261,12 @@ export function normaliseSettings(raw: unknown): Settings {
       typeof source.clientName === "string" && source.clientName.trim()
         ? source.clientName.trim()
         : DEFAULT_SETTINGS.clientName,
+    // Registers saved before campus names existed get the default, so the
+    // service sheet always has a campus line to print.
+    campusName:
+      typeof source.campusName === "string" && source.campusName.trim()
+        ? source.campusName.trim()
+        : DEFAULT_SETTINGS.campusName,
     defaultStudents: Number.isFinite(students) && students > 0 ? Math.round(students) : DEFAULT_SETTINGS.defaultStudents,
     rates,
     gstPercent: Number.isFinite(gst) && gst >= 0 ? gst : DEFAULT_SETTINGS.gstPercent,

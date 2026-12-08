@@ -17,24 +17,61 @@ import {
 const cell = "border border-[#bbb] px-1.5 py-1 align-top";
 const head = "border border-[#bbb] bg-[#eceae0] px-1.5 py-1 text-left font-semibold";
 
-function Letterhead({ title, subtitle, settings }: { title: string; subtitle: string; settings: AppData["settings"] }) {
+function Letterhead({
+  title,
+  subtitle,
+  settings,
+  campusName,
+  showMoney,
+}: {
+  title: string;
+  subtitle: string;
+  settings: AppData["settings"];
+  campusName: string;
+  showMoney: boolean;
+}) {
   return (
     <header className="mb-4 flex items-start justify-between border-b-2 border-[#15231c] pb-3">
       <div>
         <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#555]">{title}</p>
         <h1 className="mt-0.5 text-[20px] font-semibold leading-tight">{settings.clientName}</h1>
+        <p className="mt-1 text-[12px] font-semibold leading-tight">{campusName}</p>
         <p className="mt-0.5 text-[11px] text-[#444]">{subtitle}</p>
       </div>
       <div className="text-right text-[10px] leading-relaxed text-[#555]">
         <p>Printed {new Date().toLocaleDateString("en-IN")}</p>
         <p>Strength {settings.defaultStudents} students</p>
-        <p>Daily rate {formatINR(MEALS.reduce((s, m) => s + settings.rates[m.key], 0))}</p>
+        {showMoney ? (
+          <p>Daily rate {formatINR(MEALS.reduce((s, m) => s + settings.rates[m.key], 0))}</p>
+        ) : (
+          <p>Plate counts only</p>
+        )}
       </div>
     </header>
   );
 }
 
-export function BillSheet({ data, year, month, stats }: { data: AppData; year: number; month: number; stats: MonthStats }) {
+/**
+ * The service statement itself. Print (`BillSheet`) and the PDF download both
+ * render this exact component, so the two can never drift apart. `withAmounts`
+ * drops every rupee figure while keeping the layout identical: the school can
+ * hand the quantity version to staff who should not see charges.
+ */
+export function ServiceSheet({
+  data,
+  year,
+  month,
+  stats,
+  withAmounts = true,
+  className = "",
+}: {
+  data: AppData;
+  year: number;
+  month: number;
+  stats: MonthStats;
+  withAmounts?: boolean;
+  className?: string;
+}) {
   const total = daysInMonth(year, month);
   const rows = [];
   for (let day = 1; day <= total; day++) {
@@ -44,9 +81,19 @@ export function BillSheet({ data, year, month, stats }: { data: AppData; year: n
     rows.push({ key, log, type: dayType(log) });
   }
 
+  const campusName = data.settings.campusName || data.settings.clientName;
+  const period = monthLabel(year, month);
+  const columnCount = withAmounts ? 8 : 7;
+
   return (
-    <div className="print-sheet p-2">
-      <Letterhead title="Monthly food service statement" subtitle={`Billing period · ${monthLabel(year, month)}`} settings={data.settings} />
+    <div className={`bg-white text-[#111] ${className}`}>
+      <Letterhead
+        title="Monthly food service statement"
+        subtitle={withAmounts ? `Billing period · ${period}` : `Billing period · ${period} · plate counts only`}
+        settings={data.settings}
+        campusName={campusName}
+        showMoney={withAmounts}
+      />
 
       <div className="mb-4 grid grid-cols-4 gap-2 text-center">
         {[
@@ -68,8 +115,8 @@ export function BillSheet({ data, year, month, stats }: { data: AppData; year: n
           <tr>
             <th className={head}>Sitting</th>
             <th className={`${head} text-right`}>Plates</th>
-            <th className={`${head} text-right`}>Rate</th>
-            <th className={`${head} text-right`}>Amount</th>
+            {withAmounts ? <th className={`${head} text-right`}>Rate</th> : null}
+            {withAmounts ? <th className={`${head} text-right`}>Amount</th> : null}
           </tr>
         </thead>
         <tbody>
@@ -77,30 +124,45 @@ export function BillSheet({ data, year, month, stats }: { data: AppData; year: n
             <tr key={meal.key}>
               <td className={cell}>{meal.label}</td>
               <td className={`${cell} tnum text-right`}>{formatNumberIN(stats.mealTotals[meal.key])}</td>
-              <td className={`${cell} tnum text-right`}>{formatINR(data.settings.rates[meal.key])}</td>
-              <td className={`${cell} tnum text-right`}>{formatINR(stats.mealTotals[meal.key] * data.settings.rates[meal.key])}</td>
+              {withAmounts ? (
+                <td className={`${cell} tnum text-right`}>{formatINR(data.settings.rates[meal.key])}</td>
+              ) : null}
+              {withAmounts ? (
+                <td className={`${cell} tnum text-right`}>
+                  {formatINR(stats.mealTotals[meal.key] * data.settings.rates[meal.key])}
+                </td>
+              ) : null}
             </tr>
           ))}
-          <tr>
-            <td className={`${cell} text-right font-semibold`} colSpan={3}>
-              Subtotal
-            </td>
-            <td className={`${cell} tnum text-right font-semibold`}>{formatINR(stats.subtotal)}</td>
-          </tr>
-          {stats.gstPercent > 0 ? (
+          {withAmounts ? (
+            <>
+              <tr>
+                <td className={`${cell} text-right font-semibold`} colSpan={3}>
+                  Subtotal
+                </td>
+                <td className={`${cell} tnum text-right font-semibold`}>{formatINR(stats.subtotal)}</td>
+              </tr>
+              {stats.gstPercent > 0 ? (
+                <tr>
+                  <td className={`${cell} text-right`} colSpan={3}>
+                    GST {stats.gstPercent}%
+                  </td>
+                  <td className={`${cell} tnum text-right`}>{formatINR(stats.gstAmount)}</td>
+                </tr>
+              ) : null}
+              <tr>
+                <td className={`${cell} text-right font-bold`} colSpan={3}>
+                  Total payable
+                </td>
+                <td className={`${cell} tnum text-right text-[13px] font-bold`}>{formatINR(stats.grandTotal)}</td>
+              </tr>
+            </>
+          ) : (
             <tr>
-              <td className={`${cell} text-right`} colSpan={3}>
-                GST {stats.gstPercent}%
-              </td>
-              <td className={`${cell} tnum text-right`}>{formatINR(stats.gstAmount)}</td>
+              <td className={`${cell} text-right font-semibold`}>Total plates</td>
+              <td className={`${cell} tnum text-right font-semibold`}>{formatNumberIN(stats.totalPlates)}</td>
             </tr>
-          ) : null}
-          <tr>
-            <td className={`${cell} text-right font-bold`} colSpan={3}>
-              Total payable
-            </td>
-            <td className={`${cell} tnum text-right text-[13px] font-bold`}>{formatINR(stats.grandTotal)}</td>
-          </tr>
+          )}
         </tbody>
       </table>
 
@@ -116,13 +178,13 @@ export function BillSheet({ data, year, month, stats }: { data: AppData; year: n
               </th>
             ))}
             <th className={head}>Notes</th>
-            <th className={`${head} text-right`}>Amount</th>
+            {withAmounts ? <th className={`${head} text-right`}>Amount</th> : null}
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td className={`${cell} text-center`} colSpan={8}>
+              <td className={`${cell} text-center`} colSpan={columnCount}>
                 No logged days for this month.
               </td>
             </tr>
@@ -137,7 +199,11 @@ export function BillSheet({ data, year, month, stats }: { data: AppData; year: n
                   </td>
                 ))}
                 <td className={cell}>{log.note || ""}</td>
-                <td className={`${cell} tnum whitespace-nowrap text-right`}>{formatINR(dayAmount(log, data.settings))}</td>
+                {withAmounts ? (
+                  <td className={`${cell} tnum whitespace-nowrap text-right`}>
+                    {formatINR(dayAmount(log, data.settings))}
+                  </td>
+                ) : null}
               </tr>
             ))
           )}
@@ -150,10 +216,18 @@ export function BillSheet({ data, year, month, stats }: { data: AppData; year: n
           <p className="mt-10 w-44 border-t border-[#666] pt-1">Authorised signature</p>
         </div>
         <div className="text-right">
-          <p className="font-semibold">Verified by ({data.settings.clientName})</p>
+          <p className="font-semibold">Verified by ({campusName})</p>
           <p className="ml-auto mt-10 w-44 border-t border-[#666] pt-1">Warden / principal signature</p>
         </div>
       </div>
+    </div>
+  );
+}
+
+export function BillSheet({ data, year, month, stats }: { data: AppData; year: number; month: number; stats: MonthStats }) {
+  return (
+    <div className="print-sheet">
+      <ServiceSheet data={data} year={year} month={month} stats={stats} className="p-2" />
     </div>
   );
 }
@@ -171,6 +245,8 @@ export function PnlSheet({ data, year, month, stats }: { data: AppData; year: nu
         title="Internal expense & surplus statement"
         subtitle={`Period · ${monthLabel(year, month)} · ${stats.activeDays} service days`}
         settings={data.settings}
+        campusName={data.settings.campusName || data.settings.clientName}
+        showMoney
       />
 
       <div className="mb-4 grid grid-cols-3 gap-2 text-center">

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MEALS, type AppData, type MonthStats } from "../lib/types";
 import {
   categoryTotals,
@@ -14,7 +14,7 @@ import {
   toDateKey,
 } from "../lib/mess";
 import { EmptyState, Segmented, StatusTag } from "./ui";
-import { IconDownload, IconPrint } from "./icons";
+import { IconChevronDown, IconDownload, IconPrint, IconSheet } from "./icons";
 
 interface Props {
   data: AppData;
@@ -25,6 +25,10 @@ interface Props {
   onSelectDate: (dateKey: string) => void;
   onPrintBill: () => void;
   onPrintPnl: () => void;
+  /** Renders the same sheet the printer gets, as a downloadable PDF. */
+  onDownloadPdf: (withAmounts: boolean) => void;
+  /** True while a PDF is being prepared, so the menu can show progress. */
+  pdfBusy: boolean;
   onExportCsv: () => void;
   onExportExpensesCsv: () => void;
   onExportBackup: () => void;
@@ -41,12 +45,33 @@ export default function Billing({
   onSelectDate,
   onPrintBill,
   onPrintPnl,
+  onDownloadPdf,
+  pdfBusy,
   onExportCsv,
   onExportExpensesCsv,
   onExportBackup,
 }: Props) {
   const [filter, setFilter] = useState<RowFilter>("all");
   const [showStatement, setShowStatement] = useState(false);
+  const [sheetMenu, setSheetMenu] = useState(false);
+  const sheetMenuRef = useRef<HTMLDivElement>(null);
+
+  // Close on outside tap / Escape: the menu floats over the table.
+  useEffect(() => {
+    if (!sheetMenu) return;
+    function onPointerDown(event: PointerEvent) {
+      if (!sheetMenuRef.current?.contains(event.target as Node)) setSheetMenu(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setSheetMenu(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sheetMenu]);
 
   const expenses = useMemo(() => monthExpenses(data, year, month), [data, year, month]);
   const spent = sumAmounts(expenses);
@@ -88,9 +113,78 @@ export default function Billing({
             >
               {showStatement ? "Hide summary" : "Summary sheet"}
             </button>
-            <button type="button" onClick={onPrintBill} className="btn bg-white px-3.5 py-2 text-xs text-[#4338ca] hover:bg-indigo-50">
-              <IconPrint className="h-3.5 w-3.5" /> Print bill
-            </button>
+            <div className="relative" ref={sheetMenuRef}>
+              <button
+                type="button"
+                onClick={() => setSheetMenu((open) => !open)}
+                aria-haspopup="menu"
+                aria-expanded={sheetMenu}
+                disabled={pdfBusy}
+                className="btn bg-white px-3.5 py-2 text-xs text-[#4338ca] hover:bg-indigo-50 disabled:opacity-70"
+              >
+                {pdfBusy ? (
+                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                ) : (
+                  <IconSheet className="h-3.5 w-3.5" />
+                )}
+                {pdfBusy ? "Preparing PDF" : "Service sheet"}
+                <IconChevronDown className="h-3 w-3" />
+              </button>
+
+              {sheetMenu ? (
+                <div
+                  role="menu"
+                  aria-label="Service sheet"
+                  className="absolute right-0 z-30 mt-1.5 w-64 overflow-hidden rounded-sm border border-[var(--color-rule)] bg-white py-1 text-[var(--color-ink)] shadow-[var(--shadow-m3-2)]"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSheetMenu(false);
+                      onPrintBill();
+                    }}
+                    className="flex w-full items-start gap-2.5 px-3 py-2 text-left text-xs hover:bg-[var(--color-inset)]"
+                  >
+                    <IconPrint className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4338ca]" />
+                    <span>
+                      <span className="block font-semibold">Print bill</span>
+                      <span className="block text-[11px] text-ink-faint">Send the sheet to a printer.</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSheetMenu(false);
+                      onDownloadPdf(true);
+                    }}
+                    className="flex w-full items-start gap-2.5 px-3 py-2 text-left text-xs hover:bg-[var(--color-inset)]"
+                  >
+                    <IconDownload className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4338ca]" />
+                    <span>
+                      <span className="block font-semibold">PDF · with amounts</span>
+                      <span className="block text-[11px] text-ink-faint">Rates, totals and plate charges.</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSheetMenu(false);
+                      onDownloadPdf(false);
+                    }}
+                    className="flex w-full items-start gap-2.5 px-3 py-2 text-left text-xs hover:bg-[var(--color-inset)]"
+                  >
+                    <IconDownload className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#4338ca]" />
+                    <span>
+                      <span className="block font-semibold">PDF · without amounts</span>
+                      <span className="block text-[11px] text-ink-faint">Plate counts only, no rupee figures.</span>
+                    </span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
 

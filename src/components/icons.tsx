@@ -98,6 +98,20 @@ export const IconChevronRight = (p: IconProps) => (
   </svg>
 );
 
+export const IconChevronDown = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M6 9.5 12 15l6-5.5" />
+  </svg>
+);
+
+export const IconSheet = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M7 3.5h6.5L18 8v12.5H7z" />
+    <path d="M13.5 3.5V8H18" />
+    <path d="M9.5 12.5h6M9.5 16h6" />
+  </svg>
+);
+
 export const IconTrophy = (p: IconProps) => (
   <svg {...base(p)}>
     <path d="M8 4h8v5a4 4 0 0 1-8 0z" />

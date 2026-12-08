@@ -78,6 +78,10 @@ function cleanSettings(raw: unknown): Settings | null {
       typeof row.clientName === "string" && row.clientName.trim()
         ? row.clientName.trim().slice(0, 80)
         : DEFAULT_SETTINGS.clientName,
+    campusName:
+      typeof row.campusName === "string" && row.campusName.trim()
+        ? row.campusName.trim().slice(0, 80)
+        : DEFAULT_SETTINGS.campusName,
     defaultStudents:
       Number.isFinite(students) && students >= 1
         ? Math.min(Math.round(students), 20_000)

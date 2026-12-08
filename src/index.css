@@ -459,6 +459,25 @@
   display: none;
 }
 
+/* Off-screen stage for the PDF capture. Laid out at print width so the
+ * downloaded file matches the printed sheet, but pushed out of view and made
+ * inert so it can never be seen, tapped or printed. */
+.pdf-stage {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.pdf-sheet {
+  width: 760px;
+  background: #fff;
+  color: #111;
+  padding: 24px;
+  font-size: 11px;
+}
+
 @media print {
   @page {
     size: A4;

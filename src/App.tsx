@@ -29,6 +29,7 @@ import {
 import { emptyData, loadData, parseImport, saveData } from "./lib/storage";
 import { DEFAULT_REMINDERS } from "./lib/types";
 import { refreshPushIfNeeded } from "./lib/push";
+import { downloadServiceSheetPdf } from "./lib/service-sheet-pdf";
 import { SyncEngine, type SyncStatus } from "./lib/sync";
 import type { SyncOp } from "./lib/sync-protocol";
 import { Modal, Segmented, Toast, type ToastMessage } from "./components/ui";
@@ -51,7 +52,7 @@ import Overview from "./components/Overview";
 import Meals from "./components/Meals";
 import Expenses from "./components/Expenses";
 import Billing from "./components/Billing";
-import { BillSheet, PnlSheet } from "./components/print";
+import { BillSheet, PnlSheet, ServiceSheet } from "./components/print";
 import { InstallBanner, UpdateBanner } from "./components/Install";
 import SyncBanner from "./components/SyncBanner";
 import RemindersCard from "./components/RemindersCard";
@@ -95,6 +96,7 @@ export default function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [printMode, setPrintMode] = useState<"bill" | "pnl" | null>(null);
+  const [pdfMode, setPdfMode] = useState<"with" | "without" | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
 
   const importInput = useRef<HTMLInputElement>(null);
@@ -195,6 +197,46 @@ export default function App() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [printMode]);
+
+  /* ---------------- service sheet PDF ---------------- */
+  // The PDF is rendered from the same component as the print sheet: put it
+  // off-screen, let the browser lay it out, capture it, then remove it. Doing
+  // it this way is why the download cannot drift from the printed design.
+  useEffect(() => {
+    if (!pdfMode) return;
+    const withAmounts = pdfMode === "with";
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      const node = document.getElementById("service-sheet-pdf");
+      if (!node) {
+        setPdfMode(null);
+        return;
+      }
+      void (async () => {
+        try {
+          const filename = await downloadServiceSheetPdf(node, {
+            clientName: dataRef.current.settings.clientName,
+            campusName: dataRef.current.settings.campusName,
+            year,
+            month,
+            withAmounts,
+          });
+          if (!cancelled) notify(`${filename} saved to this device.`);
+        } catch (error) {
+          console.error("service sheet pdf", error);
+          if (!cancelled) {
+            notify("Could not build the PDF on this device. Use Print bill instead.", { tone: "error" });
+          }
+        } finally {
+          if (!cancelled) setPdfMode(null);
+        }
+      })();
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [pdfMode, year, month, notify]);
 
   /* ---------------- day editing ---------------- */
   const setDay = useCallback(
@@ -709,6 +751,8 @@ export default function App() {
                   onSelectDate={openDayEditor}
                   onPrintBill={() => setPrintMode("bill")}
                   onPrintPnl={() => setPrintMode("pnl")}
+                  onDownloadPdf={(withAmounts) => setPdfMode(withAmounts ? "with" : "without")}
+                  pdfBusy={pdfMode !== null}
                   onExportCsv={exportMealsCsv}
                   onExportExpensesCsv={exportExpensesCsv}
                   onExportBackup={exportBackup}
@@ -1021,6 +1065,21 @@ export default function App() {
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
 
+      {/* Off-screen copy used to build the PDF. Never visible, never printed. */}
+      {pdfMode ? (
+        <div className="pdf-stage" aria-hidden="true">
+          <div id="service-sheet-pdf" className="pdf-sheet">
+            <ServiceSheet
+              data={data}
+              year={year}
+              month={month}
+              stats={stats}
+              withAmounts={pdfMode === "with"}
+            />
+          </div>
+        </div>
+      ) : null}
+
       {printMode === "bill" ? <BillSheet data={data} year={year} month={month} stats={stats} /> : null}
       {printMode === "pnl" ? <PnlSheet data={data} year={year} month={month} stats={stats} /> : null}
     </div>
@@ -1259,6 +1318,7 @@ function SettingsDialog({
   function save() {
     const next: AppData["settings"] = {
       clientName: form.clientName.trim() || DEFAULT_SETTINGS.clientName,
+      campusName: form.campusName.trim() || DEFAULT_SETTINGS.campusName,
       defaultStudents: Math.round(Number(form.defaultStudents) || 0),
       rates: { ...form.rates },
       gstPercent: Number(form.gstPercent) || 0,
@@ -1326,6 +1386,22 @@ function SettingsDialog({
               value={form.clientName}
               onChange={(event) => setForm((prev) => ({ ...prev, clientName: event.target.value }))}
             />
+          </div>
+
+          <div>
+            <label htmlFor="set-campus" className="rule-label mb-1 block">
+              Campus or branch name
+            </label>
+            <input
+              id="set-campus"
+              type="text"
+              className="field"
+              value={form.campusName}
+              onChange={(event) => setForm((prev) => ({ ...prev, campusName: event.target.value }))}
+            />
+            <p className="mt-1 text-[11px] text-ink-faint">
+              Printed on every service sheet, so each campus&apos;s statement is clearly its own.
+            </p>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">

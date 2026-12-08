@@ -21,6 +21,13 @@ export interface Rates extends Record<MealKey, number> {}
 
 export interface Settings {
   clientName: string;
+  /**
+   * Which campus this register belongs to. Printed on the service sheet so two
+   * statements from the same institution can never be confused for one another.
+   * Kept separate from clientName: the institution name stays constant while
+   * the campus does not (and multi-campus will reuse this field per register).
+   */
+  campusName: string;
   defaultStudents: number;
   rates: Rates;
   gstPercent: number;
@@ -77,6 +84,7 @@ export interface MonthStats {
 
 export const DEFAULT_SETTINGS: Settings = {
   clientName: "Hostel Mess",
+  campusName: "Main campus",
   defaultStudents: 135,
   rates: { breakfast: 30, lunch: 55, hitea: 20, dinner: 55 },
   gstPercent: 0,
