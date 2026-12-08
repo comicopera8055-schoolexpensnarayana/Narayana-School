@@ -118,3 +118,33 @@ test("opening another page scrolls the document back to the top", async () => {
   await user.click(screen.getAllByRole("button", { name: "Meals" })[0]);
   expect(window.scrollY).toBe(0);
 });
+
+test("loading the sample over real entries asks before replacing the shared register", async () => {
+  const user = userEvent.setup();
+  const data = emptyData();
+  data.settings.clientName = "Narayana Hostel Mess";
+  data.logs["2026-12-01"] = {
+    status: "active",
+    meals: { breakfast: 120, lunch: 118, hitea: 90, dinner: 115 },
+    note: "Opening day",
+  };
+  localStorage.setItem("mess_tracker_v2", JSON.stringify(data));
+
+  render(<App />);
+  await screen.findByRole("heading", { name: "Overview" });
+
+  // Settings → Backup holds the sample action on a register that has data.
+  await user.click(screen.getByRole("button", { name: /Settings/i }));
+  const settings = screen.getByRole("heading", { name: "Mess settings" }).closest("dialog") as HTMLElement;
+  await user.click(within(settings).getByRole("button", { name: "Backup" }));
+  await user.click(screen.getByRole("button", { name: /Load sample data/i }));
+
+  const confirm = await screen.findByRole("heading", { name: /Replace this month's data with the sample/i });
+  expect(confirm).toBeTruthy();
+
+  // Backing out must leave the real entry untouched.
+  await user.click(screen.getByRole("button", { name: /Keep my data/i }));
+  const kept = JSON.parse(localStorage.getItem("mess_tracker_v2")!).logs;
+  expect(Object.keys(kept)).toEqual(["2026-12-01"]);
+  expect(kept["2026-12-01"].meals.lunch).toBe(118);
+});

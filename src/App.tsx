@@ -96,6 +96,7 @@ export default function App() {
   const [vacationOpen, setVacationOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [confirmSampleOpen, setConfirmSampleOpen] = useState(false);
   const [printMode, setPrintMode] = useState<"bill" | "pnl" | null>(null);
   const [pdfMode, setPdfMode] = useState<"with" | "without" | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -472,12 +473,28 @@ export default function App() {
     notify(pendingImport.partial ? "Imported — some rows were skipped" : "Backup restored");
   }
 
+  /**
+   * The sample month is a whole-register replacement and it is shared, so on a
+   * register that already holds days it would erase every device's entries.
+   * Ask first in that case; an empty register loads immediately.
+   */
   function loadSample() {
+    const current = dataRef.current;
+    const hasEntries = Object.keys(current.logs).length > 0 || current.expenses.length > 0;
+    if (hasEntries) {
+      setConfirmSampleOpen(true);
+      return;
+    }
+    applySample();
+  }
+
+  function applySample() {
     const sample = sampleData(todayDate.getFullYear(), todayDate.getMonth());
     replaceRegister(sample, { keepSettings: true });
     setYear(todayDate.getFullYear());
     setMonth(todayDate.getMonth());
     setSettingsOpen(false);
+    setConfirmSampleOpen(false);
     notify("Sample month loaded");
   }
 
@@ -1016,6 +1033,31 @@ export default function App() {
       >
         <p className="text-sm leading-relaxed text-ink-soft">
           Every meal entry, kitchen expense and rate setting will be removed from this browser.
+        </p>
+      </Modal>
+
+      {/* ---------------- sample confirm ---------------- */}
+      <Modal
+        open={confirmSampleOpen}
+        onClose={() => setConfirmSampleOpen(false)}
+        title="Replace this month's data with the sample?"
+        description="The sample replaces the shared register, so every device loses its entries."
+        size="sm"
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setConfirmSampleOpen(false)}>
+              Keep my data
+            </button>
+            <button type="button" className="btn btn-danger" onClick={applySample}>
+              Load the sample
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm leading-relaxed text-ink-soft">
+          You have {Object.keys(data.logs).length} logged {Object.keys(data.logs).length === 1 ? "day" : "days"} and{" "}
+          {data.expenses.length} {data.expenses.length === 1 ? "expense" : "expenses"} in this register. Download a
+          backup first if you want to keep them.
         </p>
       </Modal>
 
