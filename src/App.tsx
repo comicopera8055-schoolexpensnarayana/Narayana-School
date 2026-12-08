@@ -5,6 +5,7 @@ import {
   type AppData,
   type DayLog,
   type Expense,
+  type Campus,
   type MealKey,
   type Page,
 } from "./lib/types";
@@ -26,7 +27,17 @@ import {
   toDateKey,
   randomId,
 } from "./lib/mess";
-import { emptyData, loadData, parseImport, saveData } from "./lib/storage";
+import {
+  addCampus,
+  archiveCampus,
+  emptyData,
+  loadCampuses,
+  loadData,
+  parseImport,
+  renameCampus,
+  saveCampusData,
+  setActiveCampus as persistActiveCampus,
+} from "./lib/storage";
 import { DEFAULT_REMINDERS } from "./lib/types";
 import { refreshPushIfNeeded } from "./lib/push";
 import { downloadServiceSheetPdf } from "./lib/service-sheet-pdf";
@@ -57,6 +68,7 @@ import { BillSheet, PnlSheet, ServiceSheet } from "./components/print";
 import { InstallBanner, UpdateBanner } from "./components/Install";
 import SyncBanner from "./components/SyncBanner";
 import RemindersCard from "./components/RemindersCard";
+import { CampusTabs, ManageCampuses } from "./components/Campuses";
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -73,6 +85,15 @@ const TODAY_KEY = toDateKey(todayDate.getFullYear(), todayDate.getMonth(), today
 export default function App() {
   const [initial] = useState(() => loadData());
   const [data, setData] = useState<AppData>(initial.data);
+  // Only the meal register is per campus. Rates, students, GST and the expense
+  // ledger stay shared, so the campus switches which register is loaded — it
+  // never filters one combined document.
+  const [campuses, setCampuses] = useState<Campus[]>(initial.campuses);
+  const [activeCampus, setActiveCampusState] = useState(initial.activeCampus);
+  const activeCampusRef = useRef(initial.activeCampus);
+  const [manageCampusesOpen, setManageCampusesOpen] = useState(false);
+  const [campusBusy, setCampusBusy] = useState(false);
+  const campusesRef = useRef(initial.campuses);
   // The register is shared through the worker. localState is kept in a ref so
   // two edits in the same tick build on each other instead of racing.
   const dataRef = useRef<AppData>(initial.data);
@@ -104,6 +125,8 @@ export default function App() {
   const importInput = useRef<HTMLInputElement>(null);
   const [pendingImport, setPendingImport] = useState<{ data: AppData; partial: boolean; name: string } | null>(null);
 
+  const activeCampusName =
+    campuses.find((campus) => campus.id === activeCampus)?.name ?? data.settings.campusName;
   const stats = useMemo(() => monthStats(data, year, month), [data, year, month]);
   const budget = dailyBudget(data.settings);
   const monthKeyPrefix = `${year}-${String(month + 1).padStart(2, "0")}-`;
@@ -112,7 +135,7 @@ export default function App() {
   const applyLocal = useCallback((next: AppData) => {
     dataRef.current = next;
     setData(next);
-    setSaveFailed(!saveData(next));
+    setSaveFailed(!saveCampusData(activeCampusRef.current, next));
   }, []);
 
   /**
@@ -159,6 +182,120 @@ export default function App() {
     return () => container.removeEventListener("message", onMessage);
   }, []);
 
+  /* ---------------- campuses ---------------- */
+  /**
+   * Mirrors the server's campus list into this device.
+   *
+   * The list is authoritative on the server, but the registers are local, so a
+   * campus seen for the first time here gets an empty register with the shared
+   * rate card. Ids are permanent: a rename can never move anyone's days.
+   */
+  const mirrorCampuses = useCallback(
+    (list: Campus[]) => {
+      const known = new Map(loadCampuses().campuses.map((campus) => [campus.id, campus]));
+      for (const campus of list) {
+        const local = known.get(campus.id);
+        if (!local) addCampus(campus.name, campus.id);
+        else if (local.name !== campus.name) renameCampus(campus.id, campus.name);
+        if (local && local.archived !== campus.archived) archiveCampus(campus.id, campus.archived);
+      }
+      const next = loadCampuses();
+      setCampuses(next.campuses);
+      // An archived campus cannot stay open, so adopt whatever the storage
+      // layer picked and load that register instead of leaving a stale one up.
+      if (next.active !== activeCampusRef.current) {
+        activeCampusRef.current = next.active;
+        setActiveCampusState(next.active);
+        const loaded = loadData();
+        dataRef.current = loaded.data;
+        setData(loaded.data);
+        setRecovered(loaded.recoveryBackup);
+        syncEngine.switchCampus(next.active);
+      }
+    },
+    [syncEngine],
+  );
+
+  /** Switches which register is on screen, loaded and syncing. */
+  const chooseCampus = useCallback(
+    (id: string) => {
+      if (id === activeCampusRef.current) return;
+      const target = loadCampuses().campuses.find((campus) => campus.id === id);
+      if (!target || target.archived) return;
+      // Persist first: loadData reads the active id from storage.
+      persistActiveCampus(id);
+      activeCampusRef.current = id;
+      setActiveCampusState(id);
+      const loaded = loadData();
+      dataRef.current = loaded.data;
+      setData(loaded.data);
+      setRecovered(loaded.recoveryBackup);
+      syncEngine.switchCampus(id);
+      setManageCampusesOpen(false);
+    },
+    [syncEngine],
+  );
+
+  async function refreshCampuses(): Promise<void> {
+    try {
+      const response = await fetch("/api/sync/campuses", { headers: { Accept: "application/json" } });
+      if (!response.ok) return;
+      const payload = (await response.json()) as { campuses?: Campus[] };
+      if (payload.campuses) mirrorCampuses(payload.campuses);
+    } catch {
+      /* offline: the local list stays */
+    }
+  }
+
+  async function campusAction(body: Record<string, unknown>): Promise<Campus[] | null> {
+    setCampusBusy(true);
+    try {
+      const response = await fetch("/api/sync/campuses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const payload = (await response.json()) as { campuses?: Campus[]; error?: string };
+      if (!response.ok || !payload.campuses) {
+        notify(payload.error ?? "Could not save that campus change.");
+        return null;
+      }
+      mirrorCampuses(payload.campuses);
+      return payload.campuses;
+    } catch {
+      notify("Changing campuses needs a connection.");
+      return null;
+    } finally {
+      setCampusBusy(false);
+    }
+  }
+
+  async function createCampus(name: string): Promise<void> {
+    const before = new Set(loadCampuses().campuses.map((campus) => campus.id));
+    const list = await campusAction({ action: "create", name });
+    if (!list) return;
+    const created = list.find((campus) => !before.has(campus.id));
+    if (created) {
+      chooseCampus(created.id);
+      notify(`${created.name} added — its register starts empty`);
+    }
+  }
+
+  async function renameCampusTo(id: string, name: string): Promise<void> {
+    if (!name.trim()) return;
+    const list = await campusAction({ action: "rename", id, name });
+    if (list) notify("Campus renamed");
+  }
+
+  async function setCampusArchived(id: string, archived: boolean): Promise<void> {
+    const list = await campusAction({ action: archived ? "archive" : "restore", id });
+    if (list) notify(archived ? "Campus archived — its days are kept" : "Campus restored");
+  }
+
+  useEffect(() => {
+    campusesRef.current = campuses;
+  }, [campuses]);
+
   /* ---------------- live sync ---------------- */
   useEffect(() => {
     // Tests render this screen without a server; starting a socket there only
@@ -173,7 +310,12 @@ export default function App() {
     syncEngine.start({
       getLocal: () => dataRef.current,
       onRemote: (apply, remote) => {
-        const next = apply(dataRef.current);
+        const applied = apply(dataRef.current);
+        // Settings are shared, so a remote payload carries the default campus
+        // name. Re-stamp this register's own name or the header and bill would
+        // briefly show another branch.
+        const mine = campusesRef.current.find((campus) => campus.id === activeCampusRef.current);
+        const next = mine ? { ...applied, settings: { ...applied.settings, campusName: mine.name } } : applied;
         applyLocal(next);
         // Only the device that finds an empty shared register opens the
         // welcome dialog; a second phone should just show the data.
@@ -183,9 +325,13 @@ export default function App() {
         }
       },
       onStatus: setSyncStatus,
-    });
+      onCampuses: mirrorCampuses,
+    }, activeCampusRef.current);
+    // A campus added on another phone before this one opened is not in the
+    // socket's snapshot, so ask for the list once on start.
+    void refreshCampuses();
     return () => syncEngine.stop();
-  }, [applyLocal, syncEngine]);
+  }, [applyLocal, syncEngine, mirrorCampuses]);
 
   const notify = useCallback((text: string, options?: Omit<ToastMessage, "id" | "text">) => {
     setToast({ id: Date.now(), text, ...options });
@@ -540,7 +686,8 @@ export default function App() {
             <div className="min-w-0">
               <p className="truncate text-[15px] font-extrabold leading-tight">{data.settings.clientName}</p>
               <p className="tnum truncate text-[11px] font-medium leading-tight text-ink-faint">
-                ₹{budget}/student/day · {formatNumberIN(data.settings.defaultStudents)} on roll
+                <span className="font-bold text-[var(--color-moss)]">{activeCampusName}</span> · ₹{budget}/student/day ·{" "}
+                {formatNumberIN(data.settings.defaultStudents)} on roll
               </p>
             </div>
           </div>
@@ -586,6 +733,15 @@ export default function App() {
           </div>
         </div>
 
+        <div className="md:hidden">
+          <CampusTabs
+            campuses={campuses}
+            active={activeCampus}
+            onSelect={chooseCampus}
+            onManage={() => setManageCampusesOpen(true)}
+          />
+        </div>
+
         {saveFailed ? (
           <div className="bg-[var(--color-brick-soft)] px-4 py-1.5 text-center text-xs font-semibold text-[var(--color-brick)]">
             Changes are not being saved — browser storage is full or blocked. Download a backup now.
@@ -618,6 +774,13 @@ export default function App() {
       <div className="flex flex-1">
         {/* ---------- desktop rail ---------- */}
         <aside className="no-print sticky top-[61px] hidden h-[calc(100dvh-61px)] w-[14rem] shrink-0 flex-col px-3 py-4 md:flex">
+          <CampusTabs
+            campuses={campuses}
+            active={activeCampus}
+            onSelect={chooseCampus}
+            onManage={() => setManageCampusesOpen(true)}
+            variant="rail"
+          />
           <nav aria-label="Main" className="space-y-1">
             {NAV.map((item) => {
               const Icon = item.icon;
@@ -1036,6 +1199,29 @@ export default function App() {
         </p>
       </Modal>
 
+      {/* ---------------- campuses ---------------- */}
+      <Modal
+        open={manageCampusesOpen}
+        onClose={() => setManageCampusesOpen(false)}
+        title="Campuses"
+        description="One register per campus, one shared rate card and expense ledger."
+        footer={
+          <button type="button" className="btn btn-ghost" onClick={() => setManageCampusesOpen(false)}>
+            Done
+          </button>
+        }
+      >
+        <ManageCampuses
+          campuses={campuses}
+          active={activeCampus}
+          busy={campusBusy}
+          onAdd={createCampus}
+          onRename={renameCampusTo}
+          onArchive={setCampusArchived}
+          onOpen={chooseCampus}
+        />
+      </Modal>
+
       {/* ---------------- sample confirm ---------------- */}
       <Modal
         open={confirmSampleOpen}
@@ -1432,19 +1618,10 @@ function SettingsDialog({
             />
           </div>
 
-          <div>
-            <label htmlFor="set-campus" className="rule-label mb-1 block">
-              Campus or branch name
-            </label>
-            <input
-              id="set-campus"
-              type="text"
-              className="field"
-              value={form.campusName}
-              onChange={(event) => setForm((prev) => ({ ...prev, campusName: event.target.value }))}
-            />
-            <p className="mt-1 text-[11px] text-ink-faint">
-              Printed on every service sheet, so each campus&apos;s statement is clearly its own.
+          <div className="rounded-lg bg-[var(--color-inset)] px-3 py-2.5">
+            <p className="text-xs text-ink-soft">
+              This register is <span className="font-bold text-ink">{data.settings.campusName}</span>. Campus names are
+              managed from the campus switch, so each branch&apos;s statement carries its own name.
             </p>
           </div>
 

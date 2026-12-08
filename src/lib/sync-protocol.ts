@@ -8,6 +8,7 @@
 import {
   DEFAULT_REMINDERS,
   DEFAULT_SETTINGS,
+  type Campus,
   type DayLog,
   type Expense,
   type ReminderSettings,
@@ -48,7 +49,11 @@ export type ClientMessage =
 export type ServerMessage =
   | { type: "snapshot"; data: RegisterData; seq: number }
   | { type: "ops"; ops: SyncOp[]; seq: number; clientId: string }
-  | { type: "ack"; ids: string[]; seq: number };
+  | { type: "ack"; ids: string[]; seq: number }
+  /** The campus list changed (created, renamed, archived) on another device. */
+  | { type: "campuses"; campuses: Campus[] }
+  /** Shared books changed (rates, expenses) — reload to stay in step. */
+  | { type: "shared"; seq: number };
 
 export function emptyRegister(): RegisterData {
   return {

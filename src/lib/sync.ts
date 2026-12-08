@@ -31,6 +31,9 @@ export interface SyncStatus {
   lastSync: number | null;
 }
 
+/** The campus a socket/outbox belongs to. Empty means the migrated default. */
+export type CampusId = string;
+
 interface StartOptions {
   /**
    * Adopts server state. `apply` merges it into the current register; `remote`
@@ -40,22 +43,35 @@ interface StartOptions {
   onStatus: (status: SyncStatus) => void;
   /** Seeds the shared register on first use or from a backup restore. */
   getLocal: () => RegisterData;
+  /** The campus list changed on the server; mirror it locally. */
+  onCampuses?: (campuses: import("./types").Campus[]) => void;
 }
 
-const OUTBOX_KEY = "mess_tracker_outbox_v1";
-/* Set once this install has reconciled with the shared register, so a device
- * seeds its existing entries a single time instead of on every reconnect. */
-const SEEDED_KEY = "mess_tracker_seeded_v1";
+/**
+ * Outbox and "already seeded" are keyed BY CAMPUS.
+ *
+ * They used to be global. With more than one register that is a silent
+ * corruption: an edit queued while offline on Campus A would flush into
+ * whichever campus happened to be open, moving days between ledgers. Keying
+ * both by campus is what makes the partition real rather than cosmetic.
+ */
+const OUTBOX_PREFIX = "mess_tracker_outbox_v2";
+const SEEDED_PREFIX = "mess_tracker_seeded_v2";
+const outboxKey = (campus: CampusId) => `${OUTBOX_PREFIX}:${campus}`;
+const seededKey = (campus: CampusId) => `${SEEDED_PREFIX}:${campus}`;
+/** The pre-campus queue. Adopted once by the default campus, never written. */
+const LEGACY_OUTBOX_KEY = "mess_tracker_outbox_v1";
 const RETRY_MS = 4000;
 /* Numeric readyStates: reading `WebSocket.OPEN` when the constructor does not
  * exist (old embedded webviews) throws a ReferenceError, so inline the values. */
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
-const opsEndpoint = () => "/api/sync/ops";
+const opsEndpoint = (campus: CampusId) => `/api/sync/ops?campus=${encodeURIComponent(campus)}`;
 
-/** Turns the page origin into the matching WebSocket URL. */
-function socketUrl(): string {
+/** Turns the page origin into the matching WebSocket URL, for one campus. */
+function socketUrl(campus: CampusId): string {
   const url = new URL("/api/sync", window.location.href);
+  url.searchParams.set("campus", campus);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
@@ -71,14 +87,22 @@ export class SyncEngine {
   private options: StartOptions | null = null;
   /** True once the server snapshot has been applied for this session. */
   private ready = false;
+  /** Which register this engine is attached to. */
+  private campus: CampusId = "main";
 
   get isReady(): boolean {
     return this.ready;
   }
 
-  start(options: StartOptions): void {
+  /** The campus currently syncing. */
+  get activeCampus(): CampusId {
+    return this.campus;
+  }
+
+  start(options: StartOptions, campus: CampusId): void {
     this.options = options;
     this.stopped = false;
+    this.campus = campus;
     this.outbox = this.readOutbox();
     this.publish();
     this.connect();
@@ -111,6 +135,38 @@ export class SyncEngine {
       }
     }
     this.options = null;
+  }
+
+  /**
+   * Points the engine at another campus.
+   *
+   * The pending queue is per campus, so this saves the old queue, loads the new
+   * one and reconnects. Nothing is flushed across the boundary: an op created
+   * on Campus A stays queued for Campus A even if the user switches away.
+   */
+  switchCampus(campus: CampusId): void {
+    if (campus === this.campus) return;
+    this.writeOutbox();
+    this.campus = campus;
+    this.ready = false;
+    this.outbox = this.readOutbox();
+    this.publish();
+    // Drop the socket so the server sends this campus's snapshot, not the old one.
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      socket.onclose = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onopen = null;
+      try {
+        socket.close();
+      } catch {
+        /* already closed */
+      }
+    }
+    this.connect();
+    this.flush();
   }
 
   /** Queues an op. Always succeeds locally; delivery is retried in the background. */
@@ -168,14 +224,16 @@ export class SyncEngine {
     this.setStatus("connecting");
     let socket: WebSocket;
     try {
-      socket = new WebSocket(socketUrl());
+      socket = new WebSocket(socketUrl(this.campus));
     } catch {
       this.scheduleRetry();
       return;
     }
     this.socket = socket;
 
+    const campusAtOpen = this.campus;
     socket.onopen = () => {
+      if (this.campus !== campusAtOpen) return;
       this.attempts = 0;
       this.setStatus(this.outbox.length > 0 ? "connecting" : "live");
       this.startHeartbeat();
@@ -239,6 +297,18 @@ export class SyncEngine {
       return;
     }
 
+    if (message.type === "campuses") {
+      this.options?.onCampuses?.(message.campuses);
+      return;
+    }
+
+    // Shared books changed (rate card, expenses): reload so every campus view
+    // shows the same numbers.
+    if ((message as { type?: string }).type === "shared") {
+      void this.refreshSnapshot();
+      return;
+    }
+
     if (message.type === "ops") {
       const ops = Array.isArray(message.ops) ? message.ops : [];
       this.options?.onRemote((data) => applyOps(data, ops), null);
@@ -271,7 +341,7 @@ export class SyncEngine {
     const pending = this.outbox.map((entry) => entry.op);
     let seeded = false;
     try {
-      seeded = store.getItem(SEEDED_KEY) === "1";
+      seeded = store.getItem(seededKey(this.campus)) === "1";
     } catch {
       /* private mode: treat as already seeded */
     }
@@ -282,7 +352,7 @@ export class SyncEngine {
 
     if (!seeded) {
       try {
-        store.setItem(SEEDED_KEY, "1");
+        store.setItem(seededKey(this.campus), "1");
       } catch {
         /* ignore */
       }
@@ -317,12 +387,17 @@ export class SyncEngine {
   private async post(): Promise<void> {
     if (this.outbox.length === 0) return;
     const batch = this.outbox.slice(0, 100);
+    const sendingTo = this.campus;
     try {
-      const response = await fetch(opsEndpoint(), {
+      const response = await fetch(opsEndpoint(sendingTo), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ops: batch, clientId: clientId() }),
+        body: JSON.stringify({ ops: batch, clientId: clientId(), campus: sendingTo }),
       });
+      // The user switched campus mid-flight: the server stored these under the
+      // campus they were created for, which is correct, but the local queue
+      // now belongs to a different campus and must not be trimmed by this ack.
+      if (this.campus !== sendingTo) return;
       if (!response.ok) throw new Error(String(response.status));
       const result = (await response.json()) as { ids?: string[] };
       const ids = new Set(Array.isArray(result.ids) ? result.ids : []);
@@ -339,9 +414,41 @@ export class SyncEngine {
     }
   }
 
+  /**
+   * Re-reads the server copy for this campus. Used when the shared books or the
+   * campus list changed, so settings and expenses stay identical everywhere.
+   */
+  async refreshSnapshot(): Promise<void> {
+    if (this.stopped) return;
+    const campus = this.campus;
+    try {
+      const response = await fetch(`/api/sync/snapshot?campus=${encodeURIComponent(campus)}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) return;
+      const body = (await response.json()) as { data?: RegisterData };
+      if (!body.data || this.campus !== campus) return;
+      this.options?.onRemote(() => body.data as RegisterData, body.data);
+      this.setStatus(navigator.onLine ? "live" : "offline", { lastSync: Date.now() });
+    } catch {
+      /* offline: the cached register stays on screen */
+    }
+  }
+
   private readOutbox(): SyncEnvelope[] {
     try {
-      const raw = store.getItem(OUTBOX_KEY);
+      let raw = store.getItem(outboxKey(this.campus));
+      // A phone that updated while holding unsent edits still has the old
+      // single queue. Hand those edits to the first campus once, so upgrading
+      // mid-day cannot silently discard them.
+      if (!raw && this.campus === "main") {
+        const legacy = store.getItem(LEGACY_OUTBOX_KEY);
+        if (legacy) {
+          raw = legacy;
+          store.setItem(outboxKey(this.campus), legacy);
+          store.removeItem(LEGACY_OUTBOX_KEY);
+        }
+      }
       if (!raw) return [];
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) return [];
@@ -356,8 +463,8 @@ export class SyncEngine {
 
   private writeOutbox(): void {
     try {
-      if (this.outbox.length === 0) store.removeItem(OUTBOX_KEY);
-      else store.setItem(OUTBOX_KEY, JSON.stringify(this.outbox));
+      if (this.outbox.length === 0) store.removeItem(outboxKey(this.campus));
+      else store.setItem(outboxKey(this.campus), JSON.stringify(this.outbox));
     } catch {
       /* quota: keep in memory and keep trying */
     }

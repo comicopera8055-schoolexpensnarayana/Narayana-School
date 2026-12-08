@@ -8,7 +8,14 @@
  * Static files still come from the assets binding. Only /api/sync* is handled
  * here, which is why `run_worker_first` in wrangler.jsonc lists just those.
  */
-import { DEFAULT_SETTINGS, type DayLog, type Expense, type MealKey, type Settings } from "../src/lib/types";
+import {
+  DEFAULT_SETTINGS,
+  type Campus,
+  type DayLog,
+  type Expense,
+  type MealKey,
+  type Settings,
+} from "../src/lib/types";
 import {
   applyOps,
   emptyRegister,
@@ -16,7 +23,7 @@ import {
   type SyncEnvelope,
   type SyncOp,
 } from "../src/lib/sync-protocol";
-import { cleanReminders, dueReminder, hasMeals, reminderMessage } from "../src/lib/reminders";
+import { cleanReminders, dueReminder, hasMeals } from "../src/lib/reminders";
 import {
   generateVapidJwk,
   pushTrace,
@@ -46,6 +53,13 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DATE_MS = Date.UTC(2200, 0, 1);
 const MAX_AMOUNT = 10_000_000;
 const MAX_BATCH = 500;
+/**
+ * The register that existed before campuses. Every stored op without a campus
+ * belongs to it, which is what makes the migration loss-free: nothing is
+ * rewritten, the rows are simply read as this campus from now on.
+ */
+const DEFAULT_CAMPUS = "main";
+const CAMPUS_ID_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
 
 /** Treats anything unexpected as absent rather than trusting the wire. */
 function cleanLog(raw: unknown): DayLog | null {
@@ -176,8 +190,16 @@ function cleanOp(raw: unknown): SyncOp | null {
 export class Hall {
   private sql: SqlStorage;
   private env: Env;
-  private clients = new Set<WebSocket>();
+  /** Sockets tagged with the campus they are viewing. */
+  private clients = new Map<WebSocket, string>();
+  /**
+   * Shared half of the register: settings, reminders and expenses. Rates and
+   * costs are deliberately NOT per campus — one kitchen, one rate card, one
+   * ledger — so they live here and every campus reads the same values.
+   */
   private cache: RegisterData | null = null;
+  /** The per-campus half: meal logs only. */
+  private logsByCampus = new Map<string, Record<string, DayLog>>();
   private cachedSeq = 0;
 
   constructor(state: DurableObjectState, env: Env) {
@@ -186,6 +208,21 @@ export class Hall {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS ops (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       op TEXT NOT NULL
+    )`);
+    // Which campus a log op belongs to. Rows written before campuses existed
+    // get the default, so a redeploy reads the existing register unchanged.
+    try {
+      this.sql.exec("ALTER TABLE ops ADD COLUMN campus TEXT NOT NULL DEFAULT 'main'");
+    } catch {
+      /* column already exists */
+    }
+    // The campus list itself. Renaming touches only `name`; ids are permanent
+    // so a rename can never move or merge anyone's logs.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS campuses (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0
     )`);
     // Replayed batches are recognised by id, so a reconnect never applies twice.
     this.sql.exec(`CREATE TABLE IF NOT EXISTS seen (
@@ -226,36 +263,181 @@ export class Hall {
     });
   }
 
-  /** Rebuilds the register from stored ops. Cheap: a mess register is small. */
+  /**
+   * Rebuilds the register from stored ops.
+   *
+   * Log ops are partitioned by campus; everything else is shared. A `replace`
+   * (restore, sample, clear) swaps the logging campus's days and the shared
+   * books, and deliberately leaves other campuses' days alone.
+   */
   private async warm(): Promise<RegisterData> {
     if (this.cache) return this.cache;
-    let data = emptyRegister();
     let last = 0;
-    const ops: SyncOp[] = [];
-    for (const raw of this.sql.exec("SELECT seq, op FROM ops ORDER BY seq").toArray()) {
+    const sharedOps: SyncOp[] = [];
+    const perCampus = new Map<string, SyncOp[]>();
+    const push = (map: Map<string, SyncOp[]>, campus: string, op: SyncOp) => {
+      const list = map.get(campus) ?? [];
+      list.push(op);
+      map.set(campus, list);
+    };
+
+    for (const raw of this.sql.exec("SELECT seq, campus, op FROM ops ORDER BY seq").toArray()) {
       const seq = Number(raw.seq);
+      last = Math.max(last, seq);
+      let op: SyncOp | null = null;
       try {
-        const op = cleanOp(JSON.parse(String(raw.op)));
-        if (op) ops.push(op);
-        last = Math.max(last, seq);
+        op = cleanOp(JSON.parse(String(raw.op)));
       } catch {
         /* a corrupt row must not take the whole hall down */
       }
+      if (!op) continue;
+      const campus = String(raw.campus ?? DEFAULT_CAMPUS);
+      if (op.t === "day") {
+        push(perCampus, campus, op);
+        continue;
+      }
+      sharedOps.push(op);
+      if (op.t === "replace") push(perCampus, campus, op);
     }
-    data = applyOps(data, ops);
-    this.cache = data;
+
+    const shared = applyOps(emptyRegister(), sharedOps);
+    this.cache = { ...shared, logs: {} };
+    this.logsByCampus = new Map();
+    for (const [campus, ops] of perCampus) {
+      this.logsByCampus.set(campus, applyOps(emptyRegister(), ops).logs);
+    }
     this.cachedSeq = last;
-    return data;
+    return this.cache;
   }
 
   private get data(): RegisterData {
     return this.cache ?? emptyRegister();
   }
 
-  private broadcast(message: unknown, except?: WebSocket): void {
+  /** One campus's view: its own logs plus the shared books. */
+  private snapshotFor(campus: string): RegisterData {
+    const shared = this.data;
+    // The printed campus name follows the campus record, not the shared
+    // settings, so a rename shows on that campus's bill everywhere at once.
+    const record = this.campusRows().find((item) => item.id === campus);
+    return {
+      settings: record ? { ...shared.settings, campusName: record.name } : shared.settings,
+      reminders: shared.reminders,
+      expenses: shared.expenses,
+      logs: this.logsByCampus.get(campus) ?? {},
+    };
+  }
+
+  /** Reads the campus the request is for, falling back to the default. */
+  private campusOf(url: URL): string {
+    const requested = url.searchParams.get("campus") ?? "";
+    return CAMPUS_ID_RE.test(requested) ? requested : DEFAULT_CAMPUS;
+  }
+
+  private campusRows(): Campus[] {
+    return this.sql
+      .exec("SELECT id, name, created_at, archived FROM campuses ORDER BY created_at, id")
+      .toArray()
+      .map((row) => ({
+        id: String(row.id),
+        name: String(row.name),
+        createdAt: Number(row.created_at),
+        archived: Number(row.archived) === 1,
+      }));
+  }
+
+  /** The campus list, creating the migrated first campus on demand. */
+  private async campuses(): Promise<Campus[]> {
+    await this.warm();
+    const existing = this.campusRows();
+    if (existing.length > 0) return existing;
+    const name = (this.data.settings.campusName || this.data.settings.clientName || "Main campus").slice(0, 60);
+    const campus: Campus = { id: DEFAULT_CAMPUS, name, createdAt: Date.now(), archived: false };
+    this.sql.exec(
+      "INSERT OR IGNORE INTO campuses (id, name, created_at, archived) VALUES (?, ?, ?, 0)",
+      campus.id,
+      campus.name,
+      campus.createdAt,
+    );
+    return this.campusRows();
+  }
+
+  private async handleCampuses(request: Request): Promise<Response> {
+    await this.warm();
+    if (request.method === "GET") {
+      return Response.json({ campuses: await this.campuses() }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+
+    let body: { action?: unknown; id?: unknown; name?: unknown };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const list = await this.campuses();
+    const action = String(body.action ?? "");
+
+    if (action === "create") {
+      const name = String(body.name ?? "").trim().slice(0, 60);
+      if (!name) return Response.json({ error: "A campus needs a name." }, { status: 400 });
+      if (list.length >= 12) return Response.json({ error: "Up to 12 campuses." }, { status: 400 });
+      // A stable random id, so renaming never touches stored logs.
+      let id = "";
+      do {
+        id = `c-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
+      } while (list.some((item) => item.id === id));
+      this.sql.exec(
+        "INSERT INTO campuses (id, name, created_at, archived) VALUES (?, ?, ?, 0)",
+        id,
+        name,
+        Date.now(),
+      );
+    } else if (action === "rename") {
+      const id = String(body.id ?? "");
+      const name = String(body.name ?? "").trim().slice(0, 60);
+      if (!name) return Response.json({ error: "A campus needs a name." }, { status: 400 });
+      if (!list.some((item) => item.id === id)) return Response.json({ error: "Unknown campus." }, { status: 404 });
+      this.sql.exec("UPDATE campuses SET name = ? WHERE id = ?", name, id);
+    } else if (action === "archive" || action === "restore") {
+      const id = String(body.id ?? "");
+      if (!list.some((item) => item.id === id)) return Response.json({ error: "Unknown campus." }, { status: 404 });
+      const open = list.filter((item) => !item.archived);
+      if (action === "archive" && open.length <= 1) {
+        return Response.json({ error: "Keep at least one campus open." }, { status: 400 });
+      }
+      // Archived, never deleted: the logs stay and can be restored.
+      this.sql.exec("UPDATE campuses SET archived = ? WHERE id = ?", action === "archive" ? 1 : 0, id);
+    } else {
+      return Response.json({ error: "Unknown action." }, { status: 400 });
+    }
+
+    const campuses = this.campusRows();
+    // Every device gets the new list without waiting for a reload.
+    this.broadcastAll({ type: "campuses", campuses });
+    return Response.json({ campuses });
+  }
+
+  /**
+   * Sends to sockets viewing one campus. A day op must never reach a phone
+   * looking at a different campus, or the two ledgers would visibly merge.
+   */
+  private broadcast(message: unknown, campus: string, except?: WebSocket): void {
     const text = JSON.stringify(message);
-    for (const socket of this.clients) {
-      if (socket === except) continue;
+    for (const [socket, socketCampus] of this.clients) {
+      if (socket === except || socketCampus !== campus) continue;
+      try {
+        socket.send(text);
+      } catch {
+        this.clients.delete(socket);
+      }
+    }
+  }
+
+  /** Sends to every socket regardless of campus (campus list changes). */
+  private broadcastAll(message: unknown): void {
+    const text = JSON.stringify(message);
+    for (const socket of this.clients.keys()) {
       try {
         socket.send(text);
       } catch {
@@ -267,17 +449,18 @@ export class Hall {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.endsWith("/ops")) return this.handleOps(request);
+    if (url.pathname.endsWith("/campuses")) return this.handleCampuses(request);
 
     if (request.headers.get("Upgrade") === "websocket") {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      this.accept(server);
+      this.accept(server, this.campusOf(url));
       return new Response(null, { status: 101, webSocket: client });
     }
 
     if (url.pathname.endsWith("/snapshot")) {
       await this.warm();
-      return Response.json({ data: this.data, seq: this.cachedSeq });
+      return Response.json({ data: this.snapshotFor(this.campusOf(url)), seq: this.cachedSeq });
     }
 
     if (url.pathname.endsWith("/push/tick")) return this.handleTick(request);
@@ -291,9 +474,9 @@ export class Hall {
     return new Response("Not found", { status: 404 });
   }
 
-  private accept(socket: WebSocket): void {
+  private accept(socket: WebSocket, campus: string): void {
     socket.accept();
-    this.clients.add(socket);
+    this.clients.set(socket, campus);
     const forget = () => this.clients.delete(socket);
     socket.addEventListener("close", forget);
     socket.addEventListener("error", forget);
@@ -302,7 +485,7 @@ export class Hall {
     });
     void this.warm().then(() => {
       try {
-        socket.send(JSON.stringify({ type: "snapshot", data: this.data, seq: this.cachedSeq }));
+        socket.send(JSON.stringify({ type: "snapshot", data: this.snapshotFor(campus), seq: this.cachedSeq }));
       } catch {
         forget();
       }
@@ -310,6 +493,7 @@ export class Hall {
   }
 
   private async handleMessage(socket: WebSocket, raw: unknown): Promise<void> {
+    await this.warm();
     if (typeof raw !== "string") return;
     let message: { type?: string; ops?: unknown; clientId?: unknown };
     try {
@@ -327,7 +511,8 @@ export class Hall {
     }
     if (message.type !== "ops" || !Array.isArray(message.ops)) return;
     const clientId = typeof message.clientId === "string" ? message.clientId.slice(0, 40) : "";
-    const applied = await this.write(message.ops);
+    const campus = this.clients.get(socket) ?? DEFAULT_CAMPUS;
+    const applied = await this.write(message.ops, campus);
     const ids = applied.map((entry) => entry.id);
     try {
       socket.send(JSON.stringify({ type: "ack", ids, seq: this.cachedSeq }));
@@ -335,12 +520,20 @@ export class Hall {
       /* ignore */
     }
     if (applied.length > 0) {
-      this.broadcast({ type: "ops", ops: applied.map((entry) => entry.op), seq: this.cachedSeq, clientId }, socket);
+      this.broadcast(
+        { type: "ops", ops: applied.map((entry) => entry.op), seq: this.cachedSeq, clientId },
+        campus,
+        socket,
+      );
+      // Settings or an expense changed: every campus view must agree.
+      if (applied.some((entry) => entry.op.t !== "day")) {
+        this.broadcastAll({ type: "shared", seq: this.cachedSeq });
+      }
     }
   }
 
   /** Stores new envelopes, skipping ids already stored, and returns what landed. */
-  private async write(raw: unknown): Promise<Array<{ id: string; op: SyncOp }>> {
+  private async write(raw: unknown, campus = DEFAULT_CAMPUS): Promise<Array<{ id: string; op: SyncOp }>> {
     await this.warm();
     if (!Array.isArray(raw)) return [];
     const accepted: Array<{ id: string; op: SyncOp }> = [];
@@ -360,12 +553,34 @@ export class Hall {
 
     let seq = this.cachedSeq;
     for (const entry of accepted) {
-      const cursor = this.sql.exec("INSERT INTO ops (op) VALUES (?) RETURNING seq", JSON.stringify(entry.op));
+      const cursor = this.sql.exec(
+        "INSERT INTO ops (op, campus) VALUES (?, ?) RETURNING seq",
+        JSON.stringify(entry.op),
+        campus,
+      );
       seq = Number(cursor.toArray()[0]?.seq ?? seq + 1);
       this.sql.exec("INSERT INTO seen (id, seq) VALUES (?, ?)", entry.id, seq);
     }
     this.cachedSeq = seq;
-    this.cache = applyOps(this.data, ops);
+    // Shared ops move the shared books; day and replace ops move this campus's
+    // logs. Keeping them apart is what stops one campus overwriting another.
+    const sharedOps = ops.filter((op) => op.t !== "day");
+    const logOps = ops.filter((op) => op.t === "day" || op.t === "replace");
+    this.cache = { ...applyOps(this.data, sharedOps), logs: {} };
+    if (logOps.length > 0) {
+      const current = this.logsByCampus.get(campus) ?? {};
+      const base: RegisterData = { ...this.data, logs: current };
+      this.logsByCampus.set(campus, applyOps(base, logOps).logs);
+    }
+    // A new campus can appear with its first edit; keep the list truthful.
+    if (campus !== DEFAULT_CAMPUS) {
+      this.sql.exec(
+        "INSERT OR IGNORE INTO campuses (id, name, created_at, archived) VALUES (?, ?, ?, 0)",
+        campus,
+        campus,
+        Date.now(),
+      );
+    }
     return accepted;
   }
 
@@ -642,17 +857,32 @@ export class Hall {
       .toArray();
     if (already.length > 0) return { sent: 0, reason: "already-sent" };
 
-    const log = this.data.logs[due.dateKey];
-    // Morning: quiet if the day is already filled in. Evening: quiet once any
-    // meal is logged. A vacation day never needs a nudge.
-    if (log?.status === "vacation") return { sent: 0, reason: "vacation" };
-    if (due.slot === "morning" && log && hasMeals(log)) return { sent: 0, reason: "already-logged" };
-    if (due.slot === "evening" && log && hasMeals(log)) return { sent: 0, reason: "already-logged" };
+    /* Which campuses still have nothing logged? Costs and rates are shared,
+     * but the meal register is per campus, so the nudge names the ones that
+     * actually need attention instead of buzzing once per branch. */
+    const campuses = (await this.campuses()).filter((campus) => !campus.archived);
+    const pending = campuses.filter((campus) => {
+      const log = this.logsByCampus.get(campus.id)?.[due.dateKey];
+      if (log?.status === "vacation") return false;
+      return !(log && hasMeals(log));
+    });
+    if (pending.length === 0) return { sent: 0, reason: "already-logged" };
 
     const systems = this.loadDevices();
     if (systems.length === 0) return { sent: 0, reason: "no-devices" };
 
-    const message = reminderMessage(due.slot, due.dateKey, log, this.data.settings.clientName);
+    const brand = this.data.settings.clientName;
+    const names = pending.map((campus) => campus.name);
+    const who = names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} +${names.length - 2} more`;
+    const message = {
+      title: names.length === 1 ? `${brand} · ${names[0]}` : `${brand} · ${names.length} campuses pending`,
+      body:
+        due.slot === "morning"
+          ? `No meals logged yet for ${who}. Tap to fill in today's plates.`
+          : `Dinner plates are still missing for ${who}. Tap to log them.`,
+      url: "/?page=meals",
+      tag: `mess-reminder-${due.slot}`,
+    };
     const result = await this.deliver(systems, message, config);
 
     // Mark the slot when something was delivered, or when every subscription
@@ -672,9 +902,14 @@ export class Hall {
   }
 
   private async handleOps(request: Request): Promise<Response> {
+    const campus = this.campusOf(new URL(request.url));
+    await this.warm();
     if (request.method === "GET") {
       await this.warm();
-      return Response.json({ data: this.data, seq: this.cachedSeq }, { headers: { "Cache-Control": "no-store" } });
+      return Response.json(
+        { data: this.snapshotFor(campus), seq: this.cachedSeq },
+        { headers: { "Cache-Control": "no-store" } },
+      );
     }
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
@@ -687,9 +922,12 @@ export class Hall {
     if (!Array.isArray(body.ops)) return Response.json({ error: "Expected an ops array" }, { status: 400 });
 
     const clientId = typeof body.clientId === "string" ? body.clientId.slice(0, 40) : "";
-    const applied = await this.write(body.ops);
+    const applied = await this.write(body.ops, campus);
     if (applied.length > 0) {
-      this.broadcast({ type: "ops", ops: applied.map((entry) => entry.op), seq: this.cachedSeq, clientId });
+      this.broadcast({ type: "ops", ops: applied.map((entry) => entry.op), seq: this.cachedSeq, clientId }, campus);
+      if (applied.some((entry) => entry.op.t !== "day")) {
+        this.broadcastAll({ type: "shared", seq: this.cachedSeq });
+      }
     }
     return Response.json({ ok: true, ids: applied.map((entry) => entry.id), seq: this.cachedSeq });
   }

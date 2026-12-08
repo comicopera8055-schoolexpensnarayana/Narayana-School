@@ -19,6 +19,14 @@ export interface DayLog {
 
 export interface Rates extends Record<MealKey, number> {}
 
+/** One branch/campus. Ids are permanent; only the displayed name changes. */
+export interface Campus {
+  id: string;
+  name: string;
+  createdAt: number;
+  archived: boolean;
+}
+
 export interface Settings {
   clientName: string;
   /**

@@ -12,6 +12,12 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+/** The active campus's register, as the app now stores it (one blob, v3). */
+function stored(): any {
+  const blob = JSON.parse(localStorage.getItem("mess_tracker_campuses_v3") ?? "{}");
+  return blob.registers?.[blob.active] ?? null;
+}
+
 test("first run shows setup and samples are not written before the choice", async () => {
   render(<App />);
   expect(screen.getByText(/Set up your mess register/i)).toBeTruthy();
@@ -33,7 +39,7 @@ test("loading the sample month renders the overview with real numbers", async ()
   for (const tile of ["Meal Calendar", "Add Expense", "Monthly Bill", "Mark Vacation"]) {
     expect(screen.getAllByText(tile).length).toBeGreaterThan(0);
   }
-  expect(JSON.parse(localStorage.getItem("mess_tracker_v2")!).logs).toBeTruthy();
+  expect(stored().logs).toBeTruthy();
 });
 
 test("logging a full day persists and shows an undo action", async () => {
@@ -44,7 +50,7 @@ test("logging a full day persists and shows an undo action", async () => {
   await user.click(screen.getByRole("button", { name: /^Serve all \(\d+\)$/ }));
   expect(screen.getByRole("status").textContent).toContain("Day updated");
   expect(screen.getByRole("button", { name: /Undo/ })).toBeTruthy();
-  const saved = JSON.parse(localStorage.getItem("mess_tracker_v2")!);
+  const saved = stored();
   expect(Object.keys(saved.logs).length).toBe(1);
 });
 
@@ -70,7 +76,7 @@ test("vacation range writes every day in the span", async () => {
   fireEvent.change(from, { target: { value: "2026-12-01" } });
   fireEvent.change(to, { target: { value: "2026-12-04" } });
   await user.click(within(dialog).getByRole("button", { name: /^Mark vacation$/i }));
-  const saved = JSON.parse(localStorage.getItem("mess_tracker_v2")!);
+  const saved = stored();
   expect(Object.keys(saved.logs).length).toBe(4);
   expect(Object.values(saved.logs).every((l: any) => l.status === "vacation")).toBe(true);
 });
@@ -144,7 +150,7 @@ test("loading the sample over real entries asks before replacing the shared regi
 
   // Backing out must leave the real entry untouched.
   await user.click(screen.getByRole("button", { name: /Keep my data/i }));
-  const kept = JSON.parse(localStorage.getItem("mess_tracker_v2")!).logs;
+  const kept = stored().logs;
   expect(Object.keys(kept)).toEqual(["2026-12-01"]);
   expect(kept["2026-12-01"].meals.lunch).toBe(118);
 });
