@@ -127,6 +127,10 @@ export default function App() {
 
   const activeCampusName =
     campuses.find((campus) => campus.id === activeCampus)?.name ?? data.settings.campusName;
+  // With one campus the books are that campus's own, so costs and surplus are
+  // shown as usual. With several, costs are shared and only the combined
+  // ledger can claim a surplus.
+  const openCampuses = campuses.filter((campus) => !campus.archived).length;
   const stats = useMemo(() => monthStats(data, year, month), [data, year, month]);
   const budget = dailyBudget(data.settings);
   const monthKeyPrefix = `${year}-${String(month + 1).padStart(2, "0")}-`;
@@ -885,6 +889,8 @@ export default function App() {
                   }}
                   onOpenVacation={() => setVacationOpen(true)}
                   todayKey={TODAY_KEY}
+                  sharedFinance={openCampuses > 1}
+                  campusName={activeCampusName}
                 />
               ) : null}
 

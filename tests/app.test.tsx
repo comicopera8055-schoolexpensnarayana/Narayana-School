@@ -154,3 +154,43 @@ test("loading the sample over real entries asks before replacing the shared regi
   expect(Object.keys(kept)).toEqual(["2026-12-01"]);
   expect(kept["2026-12-01"].meals.lunch).toBe(118);
 });
+
+test("a single campus still shows its own costs, and a second one switches to amount payable", async () => {
+  const user = userEvent.setup();
+  const withDay = (breakfast: number) => {
+    const register = emptyData();
+    register.logs["2026-12-01"] = {
+      status: "active",
+      meals: { breakfast, lunch: breakfast, hitea: 0, dinner: breakfast },
+      note: "",
+    };
+    return register;
+  };
+  const a = withDay(120);
+  const b = withDay(40);
+  // Two open campuses: A is active, B holds its own (smaller) register.
+  localStorage.setItem(
+    "mess_tracker_campuses_v3",
+    JSON.stringify({
+      version: 3,
+      active: "main",
+      campuses: [
+        { id: "main", name: "Campus A", createdAt: 1, archived: false },
+        { id: "c-b", name: "Campus B", createdAt: 2, archived: false },
+      ],
+      registers: { main: { ...a, settings: { ...a.settings, campusName: "Campus A" } }, "c-b": { ...b, settings: { ...b.settings, campusName: "Campus B" } } },
+    }),
+  );
+
+  render(<App />);
+  await screen.findByRole("heading", { name: "Overview" });
+
+  // Shared kitchen costs would make one campus look wildly profitable, so the
+  // per-campus view shows what it owes instead of a surplus.
+  expect(screen.getByText(/Amount payable · Campus A/i)).toBeTruthy();
+  expect(screen.queryByText(/Net surplus/i)).toBeNull();
+
+  // The bar and the desktop rail both render the switch.
+  await user.click(screen.getAllByRole("tab", { name: "Campus B" })[0]);
+  expect(await screen.findByText(/Amount payable · Campus B/i)).toBeTruthy();
+});
