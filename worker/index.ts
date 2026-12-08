@@ -572,12 +572,13 @@ export class Hall {
       const base: RegisterData = { ...this.data, logs: current };
       this.logsByCampus.set(campus, applyOps(base, logOps).logs);
     }
-    // A new campus can appear with its first edit; keep the list truthful.
+    // A new campus can appear with its first edit; keep the list truthful, but
+    // never show a raw id as the campus name in the switch.
     if (campus !== DEFAULT_CAMPUS) {
       this.sql.exec(
         "INSERT OR IGNORE INTO campuses (id, name, created_at, archived) VALUES (?, ?, ?, 0)",
         campus,
-        campus,
+        "New campus",
         Date.now(),
       );
     }

@@ -194,3 +194,74 @@ test("a single campus still shows its own costs, and a second one switches to am
   await user.click(screen.getAllByRole("tab", { name: "Campus B" })[0]);
   expect(await screen.findByText(/Amount payable · Campus B/i)).toBeTruthy();
 });
+
+test("opening a past logged day asks before it can be edited, and Clear asks again", async () => {
+  const user = userEvent.setup();
+  const data = emptyData();
+  data.logs["2026-12-01"] = {
+    status: "active",
+    meals: { breakfast: 120, lunch: 118, hitea: 90, dinner: 115 },
+    note: "Opening day",
+  };
+  localStorage.setItem(
+    "mess_tracker_campuses_v3",
+    JSON.stringify({
+      version: 3,
+      active: "main",
+      campuses: [{ id: "main", name: "Campus A", createdAt: 1, archived: false }],
+      registers: { main: { ...data, settings: { ...data.settings, campusName: "Campus A" } } },
+    }),
+  );
+
+  render(<App />);
+  await screen.findByRole("heading", { name: "Overview" });
+  await user.click(screen.getAllByRole("button", { name: "Meals" })[0]);
+
+  // A past day that already has entries is behind a confirmation.
+  await user.click(screen.getByRole("button", { name: /1 December.*full, 443 plates/i }));
+  expect(await screen.findByRole("heading", { name: /Edit .*1 Dec/i })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Open for editing" }));
+  // The day is now open for editing on the Meals page.
+  await screen.findByLabelText("Breakfast plates count");
+
+  // Clearing a logged day is destructive, so it asks too.
+  await user.click(screen.getByRole("button", { name: /^Clear$/ }));
+  expect(await screen.findByRole("heading", { name: /Clear this day's meals/i })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Keep it as it is/i }));
+
+  const kept = stored().logs;
+  expect(kept["2026-12-01"].meals.lunch).toBe(118);
+});
+
+test("booking the same purchase twice on the shared ledger asks first", async () => {
+  const user = userEvent.setup();
+  const data = emptyData();
+  data.expenses = [
+    { id: "exp_1", date: "2026-12-02", category: "Grains & Rice", item: "Rice 20 kg", amount: 650, paymentMode: "UPI" },
+  ];
+  localStorage.setItem(
+    "mess_tracker_campuses_v3",
+    JSON.stringify({
+      version: 3,
+      active: "main",
+      campuses: [{ id: "main", name: "Campus A", createdAt: 1, archived: false }],
+      registers: { main: data },
+    }),
+  );
+
+  render(<App />);
+  await screen.findByRole("heading", { name: "Overview" });
+  await user.click(screen.getAllByRole("button", { name: "Expenses" })[0]);
+
+  // Same date, item and amount: the shared ledger must not count it twice.
+  const dialogScope = screen.getByRole("main");
+  const dateInput = dialogScope.querySelector<HTMLInputElement>('input[type="date"]')!;
+  fireEvent.change(dateInput, { target: { value: "2026-12-02" } });
+  fireEvent.change(within(dialogScope).getByPlaceholderText(/50 kg rice/i), { target: { value: "Rice 20 kg" } });
+  fireEvent.change(within(dialogScope).getByPlaceholderText("2500"), { target: { value: "650" } });
+  await user.click(within(dialogScope).getByRole("button", { name: /Save expense/i }));
+
+  expect(await screen.findByRole("heading", { name: /already booked/i })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Keep it as it is/i }));
+  expect(stored().expenses).toHaveLength(1);
+});

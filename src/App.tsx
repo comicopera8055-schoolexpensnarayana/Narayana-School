@@ -13,7 +13,9 @@ import {
   dailyBudget,
   dayType,
   daysInMonth,
+  dayPlates,
   downloadFile,
+  formatDisplayDate,
   formatINR,
   formatNumberIN,
   monthExpenses,
@@ -118,6 +120,23 @@ export default function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [confirmSampleOpen, setConfirmSampleOpen] = useState(false);
+  /**
+   * A pending destructive edit waiting for confirmation. Past days and day
+   * clearing both go through here, because one mistaken tap on a day that is
+   * already logged is visible to every phone and cannot be undone by others.
+   */
+  const [guard, setGuard] = useState<
+    | {
+        title: string;
+        body: string;
+        confirmLabel: string;
+        danger: boolean;
+        run: () => void;
+      }
+    | null
+  >(null);
+  /** Past days the operator has explicitly opened for editing this session. */
+  const pastEditOk = useRef<Set<string>>(new Set());
   const [printMode, setPrintMode] = useState<"bill" | "pnl" | null>(null);
   const [pdfMode, setPdfMode] = useState<"with" | "without" | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -392,7 +411,7 @@ export default function App() {
   }, [pdfMode, year, month, notify]);
 
   /* ---------------- day editing ---------------- */
-  const setDay = useCallback(
+  const applyDay = useCallback(
     (dateKey: string, log: DayLog | null) => {
       const previous = dataRef.current.logs[dateKey] ?? null;
       const stamped = log ? { ...log, updatedAt: Date.now() } : null;
@@ -418,6 +437,42 @@ export default function App() {
       });
     },
     [commit, notify],
+  );
+
+  /**
+   * Wraps a day write with a confirmation when it would erase or rewrite
+   * something already logged. Typing a plate count is not guarded (that would
+   * interrupt every keystroke); the destructive whole-day actions are.
+   */
+  const setDay = useCallback(
+    (dateKey: string, log: DayLog | null) => {
+      const previous = dataRef.current.logs[dateKey] ?? null;
+      const isPast = dateKey < TODAY_KEY;
+      if (!previous) {
+        applyDay(dateKey, log);
+        return;
+      }
+      const clearing = log === null;
+      const replacingPast = !clearing && isPast;
+      if (!clearing && !replacingPast) {
+        applyDay(dateKey, log);
+        return;
+      }
+      const plates = dayPlates(previous);
+      setGuard({
+        title: clearing ? "Clear this day's meals?" : "Replace this logged day?",
+        body: clearing
+          ? `${formatDisplayDate(dateKey)} has ${formatNumberIN(plates)} plates logged. Clearing it removes them from every device, and the bill changes immediately.`
+          : `${formatDisplayDate(dateKey)} is already logged with ${formatNumberIN(plates)} plates. This replaces the whole day, not just the meals you changed.`,
+        confirmLabel: clearing ? "Clear the day" : "Replace it",
+        danger: true,
+        run: () => {
+          setGuard(null);
+          applyDay(dateKey, log);
+        },
+      });
+    },
+    [applyDay],
   );
 
   const setMeal = useCallback(
@@ -458,7 +513,7 @@ export default function App() {
     [commit],
   );
 
-  const addExpense = useCallback(
+  const bookExpense = useCallback(
     (expense: Omit<Expense, "id">) => {
       const entry: Expense = { ...expense, id: randomId("exp") };
       commit((current) => ({
@@ -472,6 +527,39 @@ export default function App() {
       notify(`${formatINR(expense.amount)} booked · ${expense.item}`);
     },
     [commit, notify],
+  );
+
+  /**
+   * Expenses are one shared ledger for every campus — a sack of rice is cooked
+   * for all of them — so the same purchase must not be entered twice. An
+   * identical date, item and amount asks first; two real deliveries of the same
+   * size on the same day can still be booked after confirming.
+   */
+  const addExpense = useCallback(
+    (expense: Omit<Expense, "id">) => {
+      const needle = expense.item.trim().toLowerCase();
+      const duplicate = dataRef.current.expenses.find(
+        (existing) =>
+          existing.date === expense.date &&
+          existing.amount === expense.amount &&
+          existing.item.trim().toLowerCase() === needle,
+      );
+      if (duplicate) {
+        setGuard({
+          title: "This looks like it is already booked",
+          body: `${formatDisplayDate(expense.date)} already has ${expense.item.trim()} for ${formatINR(expense.amount)}. The expense ledger is shared by all campuses, so booking it again would double the kitchen cost.`,
+          confirmLabel: "Book it anyway",
+          danger: true,
+          run: () => {
+            setGuard(null);
+            bookExpense(expense);
+          },
+        });
+        return;
+      }
+      bookExpense(expense);
+    },
+    [bookExpense],
   );
 
   const deleteExpense = useCallback(
@@ -517,10 +605,38 @@ export default function App() {
     window.scrollTo({ top: 0, left: 0, behavior: "auto" });
   }, [page]);
 
+  /**
+   * Opening a past day that already has entries asks first. Editing it changes
+   * a closed day's bill for every device, which is easy to do by accident when
+   * tapping around the calendar.
+   */
   const openDayEditor = useCallback(
     (dateKey: string) => {
-      goToDate(dateKey);
-      navigate("meals");
+      const enter = () => {
+        goToDate(dateKey);
+        navigate("meals");
+      };
+      const log = dataRef.current.logs[dateKey];
+      const isPast = dateKey < TODAY_KEY;
+      if (log && isPast && !pastEditOk.current.has(dateKey)) {
+        const plates = dayPlates(log);
+        setGuard({
+          title: `Edit ${formatDisplayDate(dateKey)}?`,
+          body:
+            log.status === "vacation"
+              ? "This day is marked as a vacation. Changes here are shared with every device."
+              : `This day is already logged with ${formatNumberIN(plates)} plates. Changes here update the shared register and the month's bill.`,
+          confirmLabel: "Open for editing",
+          danger: false,
+          run: () => {
+            pastEditOk.current.add(dateKey);
+            setGuard(null);
+            enter();
+          },
+        });
+        return;
+      }
+      enter();
     },
     [goToDate, navigate],
   );
@@ -900,7 +1016,7 @@ export default function App() {
                   year={year}
                   month={month}
                   selectedDate={selectedDate}
-                  onSelectDate={setSelectedDate}
+                  onSelectDate={openDayEditor}
                   onSetDay={setDay}
                   onSetMeal={setMeal}
                   onSetNote={setNote}
@@ -926,6 +1042,7 @@ export default function App() {
                   onDelete={deleteExpense}
                   onPrint={() => setPrintMode("pnl")}
                   onExportCsv={exportExpensesCsv}
+                  campusCount={openCampuses}
                 />
               ) : null}
 
@@ -1203,6 +1320,29 @@ export default function App() {
         <p className="text-sm leading-relaxed text-ink-soft">
           Every meal entry, kitchen expense and rate setting will be removed from this browser.
         </p>
+      </Modal>
+
+      {/* ---------------- edit confirmation ---------------- */}
+      <Modal
+        open={guard !== null}
+        onClose={() => setGuard(null)}
+        title={guard?.title ?? ""}
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setGuard(null)}>
+              Keep it as it is
+            </button>
+            <button
+              type="button"
+              className={guard?.danger ? "btn btn-danger" : "btn btn-primary"}
+              onClick={() => guard?.run()}
+            >
+              {guard?.confirmLabel ?? "Continue"}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm leading-relaxed text-ink-soft">{guard?.body}</p>
       </Modal>
 
       {/* ---------------- campuses ---------------- */}

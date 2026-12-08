@@ -22,11 +22,24 @@ interface Props {
   onDelete: (id: string) => void;
   onPrint: () => void;
   onExportCsv: () => void;
+  /** How many campuses are open. More than one means the costs are shared. */
+  campusCount: number;
 }
 
 type Filter = "all" | string;
 
-export default function Expenses({ data, year, month, stats, initialDate, onAdd, onDelete, onPrint, onExportCsv }: Props) {
+export default function Expenses({
+  data,
+  year,
+  month,
+  stats,
+  initialDate,
+  onAdd,
+  onDelete,
+  onPrint,
+  onExportCsv,
+  campusCount,
+}: Props) {
   const [date, setDate] = useState(initialDate);
   const [category, setCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
   const [item, setItem] = useState("");
@@ -169,6 +182,15 @@ export default function Expenses({ data, year, month, stats, initialDate, onAdd,
             </div>
             <p className="tnum text-xl font-extrabold text-[var(--color-brick)]">{formatINR(spent)}</p>
           </div>
+
+          {campusCount > 1 ? (
+            <div className="mx-4 mt-3 rounded-lg bg-[var(--color-moss-soft)]/70 px-3 py-2">
+              <p className="text-[11px] font-semibold leading-relaxed text-[#3f35c9]">
+                One kitchen, one ledger — shared by all {campusCount} campuses. A sack of rice booked once is counted
+                once, and every campus shows the same total.
+              </p>
+            </div>
+          ) : null}
 
           {totals.length === 0 ? (
             <EmptyState title="No kitchen entries yet" hint="Book an expense on the left and it will show here." />
